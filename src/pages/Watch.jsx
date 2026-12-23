@@ -4,10 +4,11 @@ import { Link, useParams } from 'react-router-dom'
 import { apiRequest } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 
-export default function Watch({ movies, savedIds, onToggle }) {
+export default function Watch({ movies, catalogLoading, savedIds, onToggle }) {
   const { id } = useParams()
   const { user } = useAuth()
-  const movie = movies.find(m => m.id === Number(id))
+  // PostgreSQL drivers can return IDs as strings while local starter data uses numbers.
+  const movie = movies.find(m => String(m.id) === id)
   const sessionId = useRef(null)
   useEffect(() => {
     if (!user || !movie) return
@@ -35,7 +36,8 @@ export default function Watch({ movies, savedIds, onToggle }) {
       }
     }
   }, [movie?.id, user?.id])
-  if (!movie) return <main className="page-content inner-page"><h1>Title not found</h1><Link to="/explore">Back to explore</Link></main>
+  if (!movie && catalogLoading) return <main className="page-content inner-page"><h1>Loading title…</h1><p>Getting the latest catalog details.</p></main>
+  if (!movie) return <main className="page-content inner-page"><h1>Title not found</h1><p>This title may have just been published. Refresh the catalog and try again.</p><Link to="/explore">Back to explore</Link></main>
   return <main className="page-content inner-page watch-page">
     <Link to="/explore" className="back-link"><ArrowLeft size={16}/> Back to explore</Link>
     <div className="watch-layout">

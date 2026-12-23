@@ -59,7 +59,7 @@ export default function App() {
   return <div className="app-shell"><Navbar/><Routes>
     <Route path="/" element={<Home movies={movies} catalogLoading={catalogLoading} savedIds={savedIds} onToggle={onToggle}/>}/>
     <Route path="/explore" element={<Explore movies={movies} categories={categories} catalogLoading={catalogLoading} savedIds={savedIds} onToggle={onToggle}/>}/>
-    <Route path="/watch/:id" element={<Watch movies={movies} savedIds={savedIds} onToggle={onToggle}/>}/>
+    <Route path="/watch/:id" element={<Watch movies={movies} catalogLoading={catalogLoading} savedIds={savedIds} onToggle={onToggle}/>}/>
     <Route path="/my-list" element={<MyList movies={movies} catalogLoading={catalogLoading} savedIds={savedIds} onToggle={onToggle}/>}/>
     <Route path="/auth" element={<Auth/>}/>
     <Route path="/admin/*" element={<Admin/>}/>
