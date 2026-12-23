@@ -1,0 +1,16 @@
+import { ArrowLeft, Bookmark, Check, Info, Play, Star } from 'lucide-react'
+import { Link, useParams } from 'react-router-dom'
+import { movies } from '../data/movies'
+
+export default function Watch({ savedIds, onToggle }) {
+  const { id } = useParams()
+  const movie = movies.find(m => m.id === Number(id))
+  if (!movie) return <main className="page-content inner-page"><h1>Title not found</h1><Link to="/explore">Back to explore</Link></main>
+  return <main className="page-content inner-page watch-page">
+    <Link to="/explore" className="back-link"><ArrowLeft size={16}/> Back to explore</Link>
+    <div className="watch-layout">
+      <div className="player-shell"><div className="player-art" style={{backgroundImage:`linear-gradient(0deg,rgba(0,0,0,.75),rgba(0,0,0,.12)),url(${movie.backdrop || movie.poster})`}}><div className="player-message"><div className="play-circle"><Play size={26} fill="currentColor"/></div><h3>Ready when you are.</h3><p>Connect a licensed video source to enable playback.</p></div><span className="player-label">PREVIEW</span></div></div>
+      <aside className="watch-details"><span className="muted-kicker">{movie.type.toUpperCase()} · {movie.genre.toUpperCase()}</span><h1>{movie.title}</h1><div className="hero-meta"><span>{movie.year}</span><span className="age-tag">16+</span><span>{movie.duration}</span></div><div className="rating-line"><Star size={16} fill="currentColor"/> {movie.rating} <span>TMDB rating</span></div><p>{movie.description}</p><button className="button button-ghost full-button" onClick={() => onToggle(movie.id)}>{savedIds.includes(movie.id) ? <Check size={17}/> : <Bookmark size={17}/>} {savedIds.includes(movie.id) ? 'Saved to My List' : 'Add to My List'}</button><div className="notice"><Info size={17}/><span>This project is a frontend starter. Add your own or properly licensed video URL/provider before enabling streaming.</span></div></aside>
+    </div>
+  </main>
+}
