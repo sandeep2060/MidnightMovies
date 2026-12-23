@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { ArrowRight, CircleUserRound, Eye, EyeOff, Film, LoaderCircle, ShieldCheck, UserRound, UsersRound } from 'lucide-react'
+import { ArrowRight, CircleUserRound, Eye, EyeOff, Film, LoaderCircle, UserRound, UsersRound } from 'lucide-react'
 import DateConverter from '@remotemerge/nepali-date-converter'
 import { Link, useNavigate } from 'react-router-dom'
 import { authClient } from '../lib/auth'
@@ -18,7 +18,6 @@ export default function Auth() {
   const [gender, setGender] = useState('')
   const [birthCalendar, setBirthCalendar] = useState('AD')
   const [birthDate, setBirthDate] = useState('')
-  const [bootstrapCode, setBootstrapCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
 
@@ -78,26 +77,12 @@ export default function Auth() {
       if (result.error) throw new Error(result.error.message || 'Could not complete authentication.')
       if (mode === 'signup') await apiRequest('/profile', { method: 'POST', body: { gender, birthDate: normalizedBirthDate, birthCalendar, phoneNumber } })
       const nextUser = await refresh()
-      navigate(nextUser ? (role === 'admin' ? '/admin' : '/') : '/', { replace: true })
+      const currentProfile = nextUser ? await apiRequest('/me') : null
+      navigate(currentProfile?.role === 'admin' ? '/admin' : '/', { replace: true })
     } catch (cause) {
       setMessage(cause instanceof TypeError && /fetch/i.test(cause.message)
         ? 'Could not reach Neon Auth. Check that this app domain is trusted in Neon Auth settings and that VITE_NEON_AUTH_URL is correct.'
         : cause.message || 'Something went wrong. Please try again.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function claimAdmin(event) {
-    event.preventDefault()
-    setBusy(true)
-    setMessage('')
-    try {
-      await apiRequest('/admin/bootstrap', { method: 'POST', body: { token: bootstrapCode } })
-      await refresh()
-      navigate('/admin', { replace: true })
-    } catch (cause) {
-      setMessage(cause.message || 'Could not claim the admin role.')
     } finally {
       setBusy(false)
     }
@@ -109,12 +94,7 @@ export default function Auth() {
       <span className="muted-kicker">ACCOUNT</span>
       <h1>Welcome back.</h1>
       <p className="auth-copy">Signed in as {user.email}. Your current role is <b>{role}</b>.</p>
-      {role === 'admin' ? <Link className="button button-primary auth-submit" to="/admin">Open admin dashboard <ArrowRight size={16}/></Link> : <form className="auth-form" onSubmit={claimAdmin}>
-        <div className="bootstrap-note"><ShieldCheck size={18}/><span>Use the one-time setup code from <code>.env.local</code> to make this first account the admin.</span></div>
-        <label>One-time admin setup code<input value={bootstrapCode} onChange={(e) => setBootstrapCode(e.target.value)} required autoComplete="off"/></label>
-        <button className="button button-primary auth-submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : 'Claim first admin role'}</button>
-      </form>}
-      {message && <p className="form-message form-error">{message}</p>}
+      {role === 'admin' ? <Link className="button button-primary auth-submit" to="/admin">Open admin dashboard <ArrowRight size={16}/></Link> : <Link className="button button-primary auth-submit" to="/">Go to Midnight Movies <ArrowRight size={16}/></Link>}
     </section>
   </main>
 

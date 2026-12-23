@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS public.movies (
   duration text NOT NULL,
   poster_url text NOT NULL,
   backdrop_url text,
+  video_url text,
   description text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );

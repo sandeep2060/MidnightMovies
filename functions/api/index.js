@@ -1,8 +1,8 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { Pool } from 'pg'
 import { attachDatabasePool } from '@neon/functions'
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
-import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, PutObjectCommand, S3Client, UploadPartCommand } from '@aws-sdk/client-s3'
+import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 })
@@ -31,7 +31,7 @@ function corsHeaders(request) {
   if (origin && !origins.has(origin)) return null
   return {
     'Access-Control-Allow-Origin': origin ?? 'https://midnightmovies.vercel.app',
-    'Access-Control-Allow-Headers': 'authorization, content-type',
+    'Access-Control-Allow-Headers': 'authorization, content-type, x-object-key, x-upload-id, x-part-number, x-is-final',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
@@ -77,7 +77,12 @@ async function readJson(request) {
 
 function movieFields() {
   return `id, title, type, year, rating::text AS rating, age_rating, genre, duration,
-    poster_url AS poster, backdrop_url AS backdrop, description`
+    poster_url AS poster, backdrop_url AS backdrop, video_url AS video, description`
+}
+
+function validMediaUrl(value) {
+  if (!value) return true
+  try { return ['http:', 'https:'].includes(new URL(value).protocol) } catch { return false }
 }
 
 async function hasMovieCategories(type, genre, ageRating) {
@@ -231,35 +236,6 @@ async function handle(request) {
     return json({ saved: true }, 201)
   }
 
-  if (request.method === 'POST' && path === '/admin/bootstrap') {
-    const body = await readJson(request)
-    const expected = Buffer.from(process.env.ADMIN_BOOTSTRAP_TOKEN ?? '')
-    const supplied = Buffer.from(typeof body?.token === 'string' ? body.token : '')
-    if (!expected.length || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-      return error('Invalid admin bootstrap code.', 403)
-    }
-    const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
-      await client.query('LOCK TABLE public.app_user_roles IN SHARE ROW EXCLUSIVE MODE')
-      const existingAdmin = await client.query("SELECT 1 FROM public.app_user_roles WHERE role = 'admin' LIMIT 1")
-      if (existingAdmin.rowCount) {
-        await client.query('ROLLBACK')
-        return error('An admin account has already been created.', 409)
-      }
-      await client.query(`INSERT INTO public.app_user_roles (user_id, role)
-        VALUES ($1, 'admin')
-        ON CONFLICT (user_id) DO UPDATE SET role = 'admin', updated_at = now()`, [userId])
-      await client.query('COMMIT')
-      return json({ role: 'admin' }, 201)
-    } catch (cause) {
-      await client.query('ROLLBACK')
-      throw cause
-    } finally {
-      client.release()
-    }
-  }
-
   if (request.method === 'GET' && path === '/watchlist') {
     const result = await pool.query(`SELECT m.${movieFields().replaceAll(', ', ', m.')}
       FROM public.watchlist_items w
@@ -355,14 +331,15 @@ async function handle(request) {
     const duration = typeof body?.duration === 'string' ? body.duration.trim() : ''
     const poster = typeof body?.poster === 'string' ? body.poster.trim() : ''
     const description = typeof body?.description === 'string' ? body.description.trim() : ''
-    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !(await hasMovieCategories(type, genre, ageRating))) {
-      return error('Complete every movie field with a valid rating, year, and poster URL.')
+    const video = typeof body?.video === 'string' ? body.video.trim() : ''
+    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !video || !validMediaUrl(video) || !(await hasMovieCategories(type, genre, ageRating))) {
+      return error('Complete every title field and add a valid http or https playback source.')
     }
     const result = await pool.query(`INSERT INTO public.movies
-      (title, type, year, rating, age_rating, genre, duration, poster_url, backdrop_url, description)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      (title, type, year, rating, age_rating, genre, duration, poster_url, backdrop_url, video_url, description)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
       RETURNING ${movieFields()}`,
-    [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, description])
+    [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, video, description])
     await recordAdminAction(userId, 'movie.created', 'movie', result.rows[0].id, null, { title, type, year, genre, ageRating })
     return json({ movie: result.rows[0] }, 201)
   }
@@ -384,12 +361,13 @@ async function handle(request) {
     const duration = typeof body?.duration === 'string' ? body.duration.trim() : ''
     const poster = typeof body?.poster === 'string' ? body.poster.trim() : ''
     const description = typeof body?.description === 'string' ? body.description.trim() : ''
-    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !(await hasMovieCategories(type, genre, ageRating))) return error('Complete every movie field with a valid type, category, age rating, and poster URL.')
+    const video = typeof body?.video === 'string' ? body.video.trim() : ''
+    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !video || !validMediaUrl(video) || !(await hasMovieCategories(type, genre, ageRating))) return error('Complete every title field and add a valid http or https playback source.')
     const prior = await pool.query('SELECT title,type,year,genre,age_rating FROM public.movies WHERE id=$1', [Number(movieMatch[1])])
     if (!prior.rowCount) return error('Movie not found.', 404)
-    const result = await pool.query(`UPDATE public.movies SET title=$1,type=$2,year=$3,rating=$4,age_rating=$5,genre=$6,duration=$7,poster_url=$8,backdrop_url=$9,description=$10
-      WHERE id=$11 RETURNING ${movieFields()}`,
-    [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, description, Number(movieMatch[1])])
+    const result = await pool.query(`UPDATE public.movies SET title=$1,type=$2,year=$3,rating=$4,age_rating=$5,genre=$6,duration=$7,poster_url=$8,backdrop_url=$9,video_url=$10,description=$11
+      WHERE id=$12 RETURNING ${movieFields()}`,
+    [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, video, description, Number(movieMatch[1])])
     await recordAdminAction(userId, 'movie.updated', 'movie', movieMatch[1], prior.rows[0], { title, type, year, genre, ageRating })
     return result.rowCount ? json({ movie: result.rows[0] }) : error('Movie not found.', 404)
   }
@@ -481,6 +459,45 @@ async function handle(request) {
       ? process.env.AWS_ENDPOINT_URL_S3
       : `${process.env.AWS_ENDPOINT_URL_S3}/`
     return json({ url: new URL(`${bucketName}/${key}`, endpoint).toString() }, 201)
+  }
+
+  if (path === '/admin/videos/start' && request.method === 'POST') {
+    const body = await readJson(request)
+    const filename = typeof body?.filename === 'string' ? body.filename : ''
+    const contentType = typeof body?.contentType === 'string' ? body.contentType : ''
+    if (!filename || !contentType.startsWith('video/')) return error('Choose a video file.')
+    if (!process.env.AWS_ENDPOINT_URL_S3 || !process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_SECRET_ACCESS_KEY) return error('Neon Object Storage is not configured.', 503)
+    const extension = filename.match(/\.[a-z0-9]{1,8}$/i)?.[0]?.toLowerCase() ?? ''
+    const key = `videos/${randomUUID()}${extension}`
+    const result = await s3.send(new CreateMultipartUploadCommand({ Bucket: bucketName, Key: key, ContentType: contentType, CacheControl: 'public, max-age=31536000, immutable' }))
+    return json({ key, uploadId: result.UploadId }, 201)
+  }
+
+  if (path === '/admin/videos/part' && request.method === 'PUT') {
+    const key = request.headers.get('x-object-key')
+    const uploadId = request.headers.get('x-upload-id')
+    const partNumber = Number(request.headers.get('x-part-number'))
+    const isFinalPart = request.headers.get('x-is-final') === 'true'
+    if (!key?.startsWith('videos/') || !uploadId || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) return error('Invalid video upload part.')
+    const bytes = Buffer.from(await request.arrayBuffer())
+    if (!bytes.length || (bytes.length < 5 * 1024 * 1024 && !isFinalPart)) return error('Video upload chunks must be at least 5 MB, except the final chunk.')
+    const result = await s3.send(new UploadPartCommand({ Bucket: bucketName, Key: key, UploadId: uploadId, PartNumber: partNumber, Body: bytes }))
+    return json({ etag: result.ETag })
+  }
+
+  if (path === '/admin/videos/complete' && request.method === 'POST') {
+    const body = await readJson(request)
+    if (!body?.key?.startsWith('videos/') || !body.uploadId || !Array.isArray(body.parts) || !body.parts.length) return error('Invalid video upload.')
+    const result = await s3.send(new CompleteMultipartUploadCommand({ Bucket: bucketName, Key: body.key, UploadId: body.uploadId, MultipartUpload: { Parts: body.parts.map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })) } }))
+    const endpoint = process.env.AWS_ENDPOINT_URL_S3.endsWith('/') ? process.env.AWS_ENDPOINT_URL_S3 : `${process.env.AWS_ENDPOINT_URL_S3}/`
+    return json({ url: new URL(`${bucketName}/${body.key}`, endpoint).toString(), etag: result.ETag }, 201)
+  }
+
+  if (path === '/admin/videos/abort' && request.method === 'POST') {
+    const body = await readJson(request)
+    if (!body?.key?.startsWith('videos/') || !body.uploadId) return error('Invalid video upload.')
+    await s3.send(new AbortMultipartUploadCommand({ Bucket: bucketName, Key: body.key, UploadId: body.uploadId }))
+    return json({ aborted: true })
   }
 
   if (request.method === 'GET' && path === '/admin/analytics') {

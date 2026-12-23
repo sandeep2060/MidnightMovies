@@ -4,7 +4,7 @@ import { Link, NavLink, useLocation } from 'react-router-dom'
 import { apiRequest } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 
-const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', description: '' }
+const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', video: '', description: '' }
 const minutes = (seconds) => `${Math.floor(Number(seconds || 0) / 60).toLocaleString()} min`
 const watchTime = (seconds) => {
   const total = Math.max(0, Number(seconds || 0))
@@ -44,6 +44,8 @@ export default function Admin() {
   const [categoryKind, setCategoryKind] = useState('genre')
   const [categoryMinimumAge, setCategoryMinimumAge] = useState('18')
   const [posterFile, setPosterFile] = useState(null)
+  const [videoFile, setVideoFile] = useState(null)
+  const [uploadProgress, setUploadProgress] = useState(0)
   const [busy, setBusy] = useState(false)
   const [loadingData, setLoadingData] = useState(true)
   const [error, setError] = useState('')
@@ -90,16 +92,40 @@ export default function Admin() {
         const formData = new FormData(); formData.append('file', posterFile)
         poster = (await apiRequest('/admin/posters', { method: 'POST', formData })).url
       }
-      const body = { ...movie, year: Number(movie.year), rating: Number(movie.rating), poster }
+      let video = movie.video.trim()
+      if (videoFile) {
+        if (!videoFile.size) throw new Error('The selected video file is empty.')
+        const contentType = videoFile.type || 'video/mp4'
+        const upload = await apiRequest('/admin/videos/start', { method: 'POST', body: { filename: videoFile.name, contentType } })
+        const partSize = 8 * 1024 * 1024
+        const parts = []
+        try {
+          const count = Math.ceil(videoFile.size / partSize)
+          for (let index = 0; index < count; index += 1) {
+            const chunk = videoFile.slice(index * partSize, Math.min((index + 1) * partSize, videoFile.size))
+            const part = await apiRequest('/admin/videos/part', {
+              method: 'PUT', rawBody: chunk,
+              extraHeaders: { 'x-object-key': upload.key, 'x-upload-id': upload.uploadId, 'x-part-number': String(index + 1), 'x-is-final': String(index === count - 1) },
+            })
+            parts.push({ partNumber: index + 1, etag: part.etag })
+            setUploadProgress(Math.round(((index + 1) / count) * 100))
+          }
+          video = (await apiRequest('/admin/videos/complete', { method: 'POST', body: { key: upload.key, uploadId: upload.uploadId, parts } })).url
+        } catch (cause) {
+          await apiRequest('/admin/videos/abort', { method: 'POST', body: { key: upload.key, uploadId: upload.uploadId } }).catch(() => {})
+          throw cause
+        }
+      }
+      const body = { ...movie, video, year: Number(movie.year), rating: Number(movie.rating), poster }
       const saved = editingId
         ? await apiRequest(`/admin/movies/${editingId}`, { method: 'PUT', body })
         : await apiRequest('/admin/movies', { method: 'POST', body })
       setNotice(`${saved.movie.title} ${editingId ? 'was updated' : 'was added'} to the catalog.`)
-      setMovie(blankMovie); setEditingId(null); setPosterFile(null)
+      setMovie(blankMovie); setEditingId(null); setPosterFile(null); setVideoFile(null); setUploadProgress(0)
       window.dispatchEvent(new Event('movies-updated'))
       await load()
     } catch (cause) { setError(cause.message || 'Could not save this title.') }
-    finally { setBusy(false) }
+    finally { setBusy(false); setUploadProgress(0) }
   }
 
   async function deleteMovie(item) {
@@ -170,7 +196,7 @@ export default function Admin() {
     </section>)}
 
     {activeSection === 'search-insights' && (    <section className="admin-panel" id="admin-search"><div className="panel-heading"><div><span className="muted-kicker">SEARCH TRENDS · LAST 30 DAYS</span><h2>What users search for</h2></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('searches.csv', searchInsights)}>Export CSV</button><span className="panel-badge">{searchInsights.length} unique terms</span></div></div>
-      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Search term</th><th>Searches</th><th>Unique users</th><th>Catalog matches</th><th>Last searched</th></tr></thead><tbody>{searchInsights.slice(0,20).map((item) => <tr key={item.query}><td>{item.query}</td><td>{item.searches}</td><td>{item.unique_searchers}</td><td>{item.result_count}</td><td>{dateTime(item.last_searched)}</td></tr>)}{!searchInsights.length && <tr><td colSpan="5">Search insights will appear after signed-in users search the catalog.</td></tr>}</tbody></table></div><div className="panel-heading admin-search-detail"><div><h2>Search activity by user</h2><p>Recent account-level search history.</p></div></div>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Search term</th><th>Searches</th><th>Unique users</th><th>Catalog matches</th><th>Last searched</th></tr></thead><tbody>{searchInsights.slice(0,20).map((item) => <tr key={item.query}><td>{item.query}</td><td>{item.searches}</td><td>{item.unique_searchers}</td><td>{item.result_count}</td><td>{dateTime(item.last_searched)}</td></tr>)}{!searchInsights.length && <tr><td colSpan="5">Search insights will appear after signed-in users search the catalog.</td></tr>}</tbody></table></div><div className="panel-heading admin-search-detail"><div><h2>Who searched each term</h2><p>Signed-in user, email, search count, and latest search time from the last 30 days.</p></div></div>
       <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Search term</th><th>User</th><th>Email</th><th>Searches</th><th>Most recent</th></tr></thead><tbody>{searches.map((search, index) => <tr key={`${search.user_id}-${search.query}-${index}`}><td>{search.query}</td><td>{search.name || '—'}</td><td>{search.email}</td><td>{search.searches}</td><td>{dateTime(search.last_searched)}</td></tr>)}{!searches.length && <tr><td colSpan="5">Search trends will appear as signed-in users search the catalog.</td></tr>}</tbody></table></div>
     </section>)}
 
@@ -191,16 +217,18 @@ export default function Admin() {
         <label className="form-span-2">Poster image<input type="file" accept="image/*" onChange={(e) => setPosterFile(e.target.files?.[0] ?? null)}/><small>Images up to 8 MB upload to Neon Object Storage.</small></label>
         <label className="form-span-2">Or poster URL<input type="url" value={movie.poster} onChange={(e) => setMovie({ ...movie, poster: e.target.value })} placeholder="https://…" required={!posterFile}/></label>
         <label className="form-span-2">Backdrop URL<input type="url" value={movie.backdrop} onChange={(e) => setMovie({ ...movie, backdrop: e.target.value })} placeholder="Optional"/></label>
+        <label className="form-span-2">Playback link<input type="url" value={movie.video} onChange={(e) => { setMovie({ ...movie, video: e.target.value }); setVideoFile(null) }} placeholder="MP4, WebM, YouTube, Vimeo, or an embeddable video link" required={!videoFile}/><small>Direct video files use the built-in player. YouTube, Vimeo, and other embeddable links open in the embedded player.</small></label>
+        <label className="form-span-2">Or upload video<input type="file" accept="video/*,.mp4,.webm,.mov,.m4v,.ogv" onChange={(e) => { setVideoFile(e.target.files?.[0] ?? null); setMovie((current) => ({ ...current, video: '' })); setUploadProgress(0) }}/><small>Large video files upload to Neon Object Storage in chunks. MP4 (H.264/AAC) and WebM are the most widely playable formats.</small>{busy && videoFile && <small>Uploading video: {uploadProgress}%</small>}</label>
         <label className="form-span-2">Description<textarea rows="4" value={movie.description} onChange={(e) => setMovie({ ...movie, description: e.target.value })} maxLength={2000} required/></label>
-        <div className="form-actions form-span-2"><span>Only administrators can publish catalog updates.</span><div className="button-row">{editingId && <button type="button" className="button button-ghost" onClick={() => { setMovie(blankMovie); setEditingId(null); setPosterFile(null) }}>Cancel</button>}<button className="button button-primary" disabled={busy}>{busy ? <RefreshCw size={15} className="spin"/> : editingId ? 'Save changes' : <><Plus size={15}/> Publish title</>}</button></div></div>
+        <div className="form-actions form-span-2"><span>Only administrators can publish catalog updates.</span><div className="button-row">{editingId && <button type="button" className="button button-ghost" onClick={() => { setMovie(blankMovie); setEditingId(null); setPosterFile(null); setVideoFile(null) }}>Cancel</button>}<button className="button button-primary" disabled={busy}>{busy ? <><RefreshCw size={15} className="spin"/> {videoFile ? `Uploading ${uploadProgress}%` : 'Saving…'}</> : editingId ? 'Save changes' : <><Plus size={15}/> Publish title</>}</button></div></div>
       </form>
     </section>
 
     <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ALL TITLES</span><h2>Catalog</h2></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('catalog.csv', catalog)}>Export CSV</button><span className="panel-badge">{catalog.length} titles</span></div></div>
-      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Title</th><th>Type</th><th>Year</th><th>Category</th><th>Rating</th><th>Actions</th></tr></thead><tbody>{catalog.map((item) => <tr key={item.id}><td>{item.title}</td><td>{item.type}</td><td>{item.year}</td><td>{item.genre}</td><td>{item.age_rating}</td><td><div className="button-row"><button className="table-action" onClick={() => { setMovie({ title:item.title,type:item.type,year:String(item.year),rating:String(item.rating),ageRating:item.age_rating,genre:item.genre,duration:item.duration,poster:item.poster,backdrop:item.backdrop||'',description:item.description }); setEditingId(item.id); window.scrollTo({top:document.querySelector('.publish-panel')?.getBoundingClientRect().top + window.scrollY - 90,behavior:'smooth'}) }}>Edit</button><button className="table-action danger" onClick={() => deleteMovie(item)}><Trash2 size={13}/> Delete</button></div></td></tr>)}{!catalog.length && <tr><td colSpan="6">No titles found.</td></tr>}</tbody></table></div>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Title</th><th>Type</th><th>Year</th><th>Category</th><th>Rating</th><th>Playback</th><th>Actions</th></tr></thead><tbody>{catalog.map((item) => <tr key={item.id}><td>{item.title}</td><td>{item.type}</td><td>{item.year}</td><td>{item.genre}</td><td>{item.age_rating}</td><td>{item.video ? 'Ready' : 'Missing'}</td><td><div className="button-row"><button className="table-action" onClick={() => { setMovie({ title:item.title,type:item.type,year:String(item.year),rating:String(item.rating),ageRating:item.age_rating,genre:item.genre,duration:item.duration,poster:item.poster,backdrop:item.backdrop||'',video:item.video||'',description:item.description }); setEditingId(item.id); window.scrollTo({top:document.querySelector('.publish-panel')?.getBoundingClientRect().top + window.scrollY - 90,behavior:'smooth'}) }}>Edit</button><button className="table-action danger" onClick={() => deleteMovie(item)}><Trash2 size={13}/> Delete</button></div></td></tr>)}{!catalog.length && <tr><td colSpan="7">No titles found.</td></tr>}</tbody></table></div>
     </section>
  </>)}
     {activeSection === 'audit' && (    <section className="admin-panel" id="admin-audit"><div className="panel-heading"><div><span className="muted-kicker">ADMIN CHANGE HISTORY</span><h2>Audit log</h2><p>Recent content, category, and user status changes performed by admins.</p></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('admin-audit.csv', auditLogs)}>Export CSV</button><span className="panel-badge">{auditLogs.length} records</span></div></div><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Record</th><th>Previous state</th><th>New state</th></tr></thead><tbody>{auditLogs.map((entry) => <tr key={entry.id}><td>{dateTime(entry.created_at)}</td><td>{entry.actor_name || entry.actor_email || entry.actor_user_id}</td><td>{entry.action}</td><td>{entry.target_type} {entry.target_id}</td><td>{entry.previous_state ? JSON.stringify(entry.previous_state) : '—'}</td><td>{entry.new_state ? JSON.stringify(entry.new_state) : '—'}</td></tr>)}{!auditLogs.length && <tr><td colSpan="6">No recorded admin changes yet.</td></tr>}</tbody></table></div></section>)}
-    <p className="analytics-note">Viewing time reflects active time on a title page. The current player is a preview placeholder, so it does not measure licensed video playback.</p>
+    <p className="analytics-note">Viewing sessions track active title page time. Embedded video providers may not expose detailed playback time.</p>
   </main></div>
 }
