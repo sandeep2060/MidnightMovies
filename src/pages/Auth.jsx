@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowRight, CircleUserRound, Eye, EyeOff, Film, LoaderCircle, ShieldCheck, UserRound, UsersRound } from 'lucide-react'
 import DateConverter from '@remotemerge/nepali-date-converter'
 import { Link, useNavigate } from 'react-router-dom'
@@ -20,6 +20,32 @@ export default function Auth() {
   const [bootstrapCode, setBootstrapCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+
+  const pairedBirthDate = useMemo(() => {
+    if (!birthDate) return ''
+    try {
+      const converted = new DateConverter(birthDate)[birthCalendar === 'BS' ? 'toAd' : 'toBs']()
+      return `${converted.year}-${String(converted.month).padStart(2, '0')}-${String(converted.date).padStart(2, '0')}`
+    } catch {
+      return ''
+    }
+  }, [birthCalendar, birthDate])
+
+  function changeBirthCalendar(nextCalendar) {
+    if (nextCalendar === birthCalendar) return
+    if (!birthDate) {
+      setBirthCalendar(nextCalendar)
+      return
+    }
+    try {
+      const converted = new DateConverter(birthDate)[birthCalendar === 'BS' ? 'toAd' : 'toBs']()
+      setBirthDate(`${converted.year}-${String(converted.month).padStart(2, '0')}-${String(converted.date).padStart(2, '0')}`)
+      setBirthCalendar(nextCalendar)
+    } catch {
+      setBirthCalendar(nextCalendar)
+      setBirthDate('')
+    }
+  }
 
   async function submit(event) {
     event.preventDefault()
@@ -52,7 +78,9 @@ export default function Auth() {
       const nextUser = await refresh()
       navigate(nextUser ? (role === 'admin' ? '/admin' : '/') : '/', { replace: true })
     } catch (cause) {
-      setMessage(cause.message || 'Something went wrong. Please try again.')
+      setMessage(cause instanceof TypeError && /fetch/i.test(cause.message)
+        ? 'Could not reach Neon Auth. Check that this app domain is trusted in Neon Auth settings and that VITE_NEON_AUTH_URL is correct.'
+        : cause.message || 'Something went wrong. Please try again.')
     } finally {
       setBusy(false)
     }
@@ -102,8 +130,12 @@ export default function Auth() {
           <fieldset className="gender-field"><legend>Gender</legend><div className="gender-options">{[
             { value: 'male', label: 'Male', Icon: UserRound }, { value: 'female', label: 'Female', Icon: CircleUserRound }, { value: 'other', label: 'Other', Icon: UsersRound },
           ].map(({ value, label, Icon }) => <button type="button" key={value} className={`gender-option ${gender === value ? 'selected' : ''}`} aria-pressed={gender === value} onClick={() => setGender(value)}><Icon size={17}/>{label}</button>)}</div></fieldset>
-          <div className="birth-date-heading"><label htmlFor="birth-calendar">Date of birth</label><select id="birth-calendar" value={birthCalendar} onChange={(e) => { setBirthCalendar(e.target.value); setBirthDate('') }}><option value="AD">AD</option><option value="BS">BS</option></select></div>
-          <input className="birth-date-input" aria-label={`Date of birth (${birthCalendar})`} type={birthCalendar === 'AD' ? 'date' : 'text'} inputMode={birthCalendar === 'BS' ? 'numeric' : undefined} placeholder={birthCalendar === 'BS' ? 'YYYY-MM-DD' : undefined} value={birthDate} onChange={(e) => setBirthDate(e.target.value)} required/>
+          <div className="birth-date-heading"><label htmlFor="birth-date">Date of birth</label><select id="birth-calendar" aria-label="Birth date calendar" value={birthCalendar} onChange={(e) => changeBirthCalendar(e.target.value)}><option value="AD">AD</option><option value="BS">BS</option></select></div>
+          <input id="birth-date" className="birth-date-input" aria-label={`Date of birth (${birthCalendar})`} type={birthCalendar === 'AD' ? 'date' : 'text'} inputMode={birthCalendar === 'BS' ? 'numeric' : undefined} autoComplete="bday" placeholder={birthCalendar === 'BS' ? 'YYYY-MM-DD (e.g. 2080-01-15)' : undefined} value={birthDate} onChange={(e) => {
+            const value = e.target.value.replace(/[०-९]/g, (digit) => String('०१२३४५६७८९'.indexOf(digit))).replace(/[./|,]/g, '-').replace(/[^\d-]/g, '')
+            setBirthDate(/^\d{8}$/.test(value) ? `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6)}` : value)
+          }} required/>
+          {pairedBirthDate && <p className="age-note">{birthCalendar === 'BS' ? 'AD' : 'BS'} equivalent: {pairedBirthDate}</p>}
           <p className="age-note">Your birth date is used to restrict 18+ titles to adult accounts.</p>
         </>}
         <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required/></label>
