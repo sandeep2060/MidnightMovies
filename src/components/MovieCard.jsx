@@ -1,10 +1,13 @@
+import { useState } from 'react'
 import { Star, Plus, Check } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
 export default function MovieCard({ movie, saved, onToggle }) {
+  const [posterReady, setPosterReady] = useState(false)
   return <article className="movie-card">
     <Link to={`/watch/${movie.id}`} className="poster-wrap">
-      <img src={movie.poster} alt={`${movie.title} poster`} loading="lazy" />
+      {!posterReady && <span className="poster-loading shimmer" aria-hidden="true"/>}
+      <img className={posterReady ? 'poster-ready' : ''} src={movie.poster} alt={`${movie.title} poster`} loading="lazy" onLoad={() => setPosterReady(true)} onError={() => setPosterReady(true)}/>
       <span className="poster-rating"><Star size={12} fill="currentColor"/> {movie.rating}</span>
       <span className="poster-age">{movie.age_rating || '16+'}</span>
       <span className="poster-play">▶</span>

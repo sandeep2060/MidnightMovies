@@ -79,6 +79,19 @@ CREATE TABLE IF NOT EXISTS public.user_searches (
 CREATE INDEX IF NOT EXISTS user_searches_user_time_idx ON public.user_searches (user_id, searched_at DESC);
 CREATE INDEX IF NOT EXISTS user_searches_query_idx ON public.user_searches (lower(query), searched_at DESC);
 
+CREATE TABLE IF NOT EXISTS public.admin_activity_logs (
+  id bigserial PRIMARY KEY,
+  actor_user_id text NOT NULL,
+  action text NOT NULL CHECK (length(trim(action)) BETWEEN 1 AND 80),
+  target_type text NOT NULL CHECK (length(trim(target_type)) BETWEEN 1 AND 40),
+  target_id text,
+  previous_state jsonb,
+  new_state jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS admin_activity_logs_created_at_idx ON public.admin_activity_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS admin_activity_logs_actor_idx ON public.admin_activity_logs (actor_user_id, created_at DESC);
+
 INSERT INTO public.movies (id, title, type, year, rating, genre, duration, poster_url, backdrop_url, description)
 VALUES
   (1, 'Dune: Part Two', 'Movie', 2024, 8.5, 'Sci-Fi', '2h 46m', 'https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ', 'https://image.tmdb.org/t/p/w1280/xOMo8BRK7PfcJv9JCnx7s5hj0PX', 'Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family.'),

@@ -23,14 +23,15 @@ function shuffle(items) {
   return result
 }
 
-export default function Home({ movies, savedIds, onToggle }) {
+export default function Home({ movies, catalogLoading, savedIds, onToggle }) {
   const [feed, setFeed] = useState(null)
+  const [feedLoading, setFeedLoading] = useState(true)
   const [mix, setMix] = useState([])
   useEffect(() => {
     let active = true
     apiRequest('/home-feed', { auth: 'optional' }).then((result) => {
       if (active) setFeed(result.algorithms)
-    }).catch(() => {})
+    }).catch(() => {}).finally(() => { if (active) setFeedLoading(false) })
     return () => { active = false }
   }, [])
   useEffect(() => setMix(shuffle(choices).slice(0, 4)), [])
@@ -65,7 +66,11 @@ export default function Home({ movies, savedIds, onToggle }) {
     </section>
     <main className="page-content">
       <div className="welcome-line"><div><span className="muted-kicker">A NEW MIX EACH VISIT</span><h2>Stories worth staying up for<span className="red-period">.</span></h2></div><span className="today-note"><Info size={14}/> Based on activity, discovery, and nearby viewers</span></div>
-      {sections.length ? sections.map((section) => <MovieRow key={section.title} title={section.title} items={section.items} savedIds={savedIds} onToggle={onToggle}/>) : <>
+      {catalogLoading || feedLoading ? <>
+        <MovieRow title="Finding your next watch" items={[]} savedIds={savedIds} onToggle={onToggle} loading/>
+        <MovieRow title="Popular picks" items={[]} savedIds={savedIds} onToggle={onToggle} loading/>
+        <MovieRow title="More to explore" items={[]} savedIds={savedIds} onToggle={onToggle} loading/>
+      </> : sections.length ? sections.map((section) => <MovieRow key={section.title} title={section.title} items={section.items} savedIds={savedIds} onToggle={onToggle}/>) : <>
         <MovieRow title="A fresh mix" items={shuffle(movies.filter((m) => m.id !== hero.id)).slice(0, 6)} savedIds={savedIds} onToggle={onToggle}/>
         <MovieRow title="Series to get lost in" items={shuffle(movies.filter((m) => m.type === 'Series'))} savedIds={savedIds} onToggle={onToggle}/>
       </>}

@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Search, SlidersHorizontal, X } from 'lucide-react'
 import MovieCard from '../components/MovieCard'
+import MovieGridSkeleton from '../components/MovieGridSkeleton'
 import { apiRequest } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 
-export default function Explore({ movies, categories = [], savedIds, onToggle }) {
+export default function Explore({ movies, categories = [], catalogLoading, savedIds, onToggle }) {
   const { user } = useAuth()
   const [query, setQuery] = useState('')
   const [genre, setGenre] = useState('All')
@@ -31,6 +32,6 @@ export default function Explore({ movies, categories = [], savedIds, onToggle })
     {user && <p className="search-analytics-note">Search activity is linked to your account for service analytics.</p>}
     <div className="filter-area"><div className="filter-label"><SlidersHorizontal size={15}/> FILTER BY TYPE</div><div className="filter-row">{types.map((value) => <button key={value} onClick={() => setType(value)} className={`filter-chip ${type === value ? 'active' : ''}`}>{value === 'All' ? 'Everything' : value}</button>)}</div><div className="filter-label genre-filter-label">GENRE</div><div className="genre-row">{genres.map(g => <button key={g} className={`genre-chip ${genre === g ? 'active' : ''}`} onClick={() => setGenre(g)}>{g}</button>)}</div><div className="filter-label genre-filter-label">AGE RATING</div><div className="genre-row">{ageRatings.map((value) => <button key={value} className={`genre-chip ${ageRating === value ? 'active' : ''}`} onClick={() => setAgeRating(value)}>{value}</button>)}</div></div>
     <div className="results-heading"><h2>{query ? 'Search results' : 'Browse titles'}</h2><span>{results.length} titles found</span></div>
-    {results.length ? <div className="explore-grid">{results.map(movie => <MovieCard key={movie.id} movie={movie} saved={savedIds.includes(movie.id)} onToggle={onToggle}/>)}</div> : <div className="empty-state"><Search size={28}/><h3>No titles found</h3><p>Try another title or clear your filters.</p><button className="button button-ghost" onClick={() => {setQuery('');setGenre('All');setType('All');setAgeRating('All')}}>Clear filters</button></div>}
+    {catalogLoading ? <MovieGridSkeleton variant="explore-grid"/> : results.length ? <div className="explore-grid">{results.map(movie => <MovieCard key={movie.id} movie={movie} saved={savedIds.includes(movie.id)} onToggle={onToggle}/>)}</div> : <div className="empty-state"><Search size={28}/><h3>No titles found</h3><p>Try another title or clear your filters.</p><button className="button button-ghost" onClick={() => {setQuery('');setGenre('All');setType('All');setAgeRating('All')}}>Clear filters</button></div>}
   </main>
 }

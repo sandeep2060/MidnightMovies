@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Activity, Ban, Clock3, Film, Plus, RefreshCw, Search, ShieldAlert, Tags, Trash2, Unlock, Users, X } from 'lucide-react'
+import { Activity, Ban, Clock3, Film, ListVideo, Plus, RefreshCw, Search, ShieldAlert, Tags, Trash2, Unlock, Users, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { apiRequest } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
@@ -11,6 +11,17 @@ const watchTime = (seconds) => {
   return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m ${total % 60}s`
 }
 const dateTime = (value) => value ? new Date(value).toLocaleString() : 'Never'
+const exportCsv = (filename, rows) => {
+  if (!rows.length) return
+  const columns = Object.keys(rows[0])
+  const quote = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`
+  const csv = [columns.map(quote).join(','), ...rows.map((row) => columns.map((column) => quote(row[column])).join(','))].join('\r\n')
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(link.href)
+}
 
 export default function Admin() {
   const { user, role, loading } = useAuth()
@@ -18,9 +29,12 @@ export default function Admin() {
   const [users, setUsers] = useState([])
   const [sessions, setSessions] = useState([])
   const [searches, setSearches] = useState([])
+  const [searchInsights, setSearchInsights] = useState([])
+  const [auditLogs, setAuditLogs] = useState([])
   const [categories, setCategories] = useState([])
   const [catalog, setCatalog] = useState([])
   const [userFilter, setUserFilter] = useState('')
+  const [period, setPeriod] = useState('30d')
   const [movie, setMovie] = useState(blankMovie)
   const [editingId, setEditingId] = useState(null)
   const [categoryName, setCategoryName] = useState('')
@@ -36,19 +50,21 @@ export default function Admin() {
     setLoadingData(true)
     setError('')
     try {
-      const [nextAnalytics, nextUsers, nextSessions, nextSearches, nextCategories, nextMovies] = await Promise.all([
-        apiRequest('/admin/analytics'), apiRequest('/admin/users'), apiRequest('/admin/viewing-sessions'),
-        apiRequest('/admin/searches'), apiRequest('/admin/categories'), apiRequest('/admin/movies'),
+      const [nextAnalytics, nextUsers, nextSessions, nextSearches, nextSearchInsights, nextAudit, nextCategories, nextMovies] = await Promise.all([
+        apiRequest(`/admin/analytics?period=${period}`), apiRequest('/admin/users'), apiRequest('/admin/viewing-sessions'),
+        apiRequest('/admin/searches'), apiRequest('/admin/search-insights'), apiRequest('/admin/audit-logs'), apiRequest('/admin/categories'), apiRequest('/admin/movies'),
       ])
       setAnalytics(nextAnalytics)
       setUsers(nextUsers.users)
       setSessions(nextSessions.sessions)
       setSearches(nextSearches.searches)
+      setSearchInsights(nextSearchInsights.searches)
+      setAuditLogs(nextAudit.logs)
       setCategories(nextCategories.categories)
       setCatalog(nextMovies.movies)
     } catch (cause) { setError(cause.message || 'Could not load admin data.') }
     finally { setLoadingData(false) }
-  }, [])
+  }, [period])
 
   useEffect(() => { if (role === 'admin') load() }, [load, role])
 
@@ -114,20 +130,22 @@ export default function Admin() {
   if (!user) return <main className="page-content inner-page admin-page"><div className="admin-denied"><ShieldAlert size={25}/><h1>Sign in required</h1><p>Sign in with an admin account to open the dashboard.</p><Link className="button button-primary" to="/auth">Sign in</Link></div></main>
   if (role !== 'admin') return <main className="page-content inner-page admin-page"><div className="admin-denied"><ShieldAlert size={25}/><h1>Admin access required</h1><p>This account does not have the admin role.</p><Link className="button button-ghost" to="/">Back to Midnight Movies</Link></div></main>
 
-  const summary = analytics?.summary ?? { movies: 0, viewers: 0, views: 0, active_seconds: 0 }
+  const summary = analytics?.summary ?? { movies: 0, series: 0, registered_users: 0, viewers: 0, views: 0, active_sessions: 0, active_seconds: 0 }
   const shownUsers = users.filter((person) => `${person.name} ${person.email} ${person.phone_number} ${person.location}`.toLowerCase().includes(userFilter.toLowerCase()))
-  return <main className="page-content inner-page admin-page">
+  return <div className="admin-workspace"><aside className="admin-sidebar"><Link className="admin-sidebar-brand" to="/"><span className="brand-mark"><Film size={17}/></span><span>midnight<span className="brand-accent">movies</span></span></Link><span className="admin-nav-label">CONTROL CENTER</span><nav aria-label="Admin navigation"><a href="#admin-overview"><Activity size={16}/> Overview</a><a href="#admin-content"><Film size={16}/> Content</a><a href="#admin-users"><Users size={16}/> Users</a><a href="#admin-analytics"><Clock3 size={16}/> Analytics</a><a href="#admin-search"><Search size={16}/> Search insights</a><a href="#admin-sessions"><Clock3 size={16}/> Viewer sessions</a><a href="#admin-audit"><ShieldAlert size={16}/> Audit log</a></nav><div className="admin-sidebar-bottom"><span className="admin-live-dot"/> Live database data</div></aside><main className="admin-main">
     <div className="admin-heading"><div><span className="muted-kicker">MIDNIGHT MOVIES / CONTROL ROOM</span><h1>Admin dashboard<span className="red-period">.</span></h1><p>Welcome, {user.name || user.email}. Manage the catalog and review account activity.</p></div><button className="button button-ghost admin-refresh" onClick={load} disabled={loadingData}><RefreshCw size={15} className={loadingData ? 'spin' : ''}/> Refresh</button></div>
     {error && <div className="admin-alert error">{error}</div>}{notice && <div className="admin-alert success">{notice}<button aria-label="Dismiss message" onClick={() => setNotice('')}><X size={14}/></button></div>}
-    <section className="admin-stats">
-      <article className="admin-stat"><span><Film size={17}/> Catalog</span><strong>{Number(summary.movies).toLocaleString()}</strong><small>published titles</small></article>
-      <article className="admin-stat"><span><Users size={17}/> Audience</span><strong>{Number(summary.viewers).toLocaleString()}</strong><small>signed-in viewers</small></article>
-      <article className="admin-stat"><span><Activity size={17}/> Sessions</span><strong>{Number(summary.views).toLocaleString()}</strong><small>recorded visits</small></article>
-      <article className="admin-stat"><span><Clock3 size={17}/> Engagement</span><strong>{minutes(summary.active_seconds)}</strong><small>active preview minutes</small></article>
+    <section className="admin-stats" id="admin-overview">
+      <article className="admin-stat"><span><Film size={17}/> Movies</span><strong>{Number(summary.movies).toLocaleString()}</strong><small>catalog titles</small></article>
+      <article className="admin-stat"><span><ListVideo size={17}/> Series</span><strong>{Number(summary.series).toLocaleString()}</strong><small>catalog titles</small></article>
+      <article className="admin-stat"><span><Users size={17}/> Registered users</span><strong>{Number(summary.registered_users).toLocaleString()}</strong><small>Neon Auth accounts</small></article>
+      <article className="admin-stat"><span><Users size={17}/> Active viewers</span><strong>{Number(summary.viewers).toLocaleString()}</strong><small>in selected period</small></article>
+      <article className="admin-stat"><span><Activity size={17}/> Preview opens</span><strong>{Number(summary.views).toLocaleString()}</strong><small>title page sessions</small></article>
+      <article className="admin-stat"><span><Clock3 size={17}/> Active sessions</span><strong>{Number(summary.active_sessions).toLocaleString()}</strong><small>heartbeat in last 5 minutes</small></article>
     </section>
 
-    <div className="admin-columns">
-      <section className="admin-panel analytics-panel"><div className="panel-heading"><div><span className="muted-kicker">LAST 14 DAYS</span><h2>Viewing activity</h2></div><span className="panel-badge">{chart.days.reduce((sum, day) => sum + Number(day.views), 0)} sessions</span></div>
+    <div className="admin-columns" id="admin-analytics">
+      <section className="admin-panel analytics-panel"><div className="panel-heading"><div><span className="muted-kicker">VIEWING PREVIEW SESSIONS</span><h2>Activity trend</h2></div><div className="button-row"><select className="admin-period" aria-label="Analytics date range" value={period} onChange={(event) => setPeriod(event.target.value)}><option value="24h">24 hours</option><option value="7d">7 days</option><option value="30d">30 days</option><option value="90d">90 days</option></select><span className="panel-badge">{Number(summary.views).toLocaleString()} opens</span></div></div>
         <div className="activity-chart" role="img" aria-label="Viewing sessions by day for the last 14 days">{chart.days.map((day) => <div className="chart-column" key={day.day} title={`${day.day}: ${day.views} sessions`}><span className="chart-value">{day.views || ''}</span><div className="chart-track"><i style={{ height: `${Math.max(Number(day.views) ? 8 : 2, Number(day.views) / chart.max * 100)}%` }}/></div><small>{new Date(`${day.day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short' }).slice(0, 1)}</small></div>)}</div>
       </section>
       <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">AUDIENCE FAVORITES</span><h2>Most watched</h2></div></div>
@@ -135,21 +153,22 @@ export default function Admin() {
       </section>
     </div>
 
-    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ACCOUNT DIRECTORY</span><h2>Users</h2><p>Account names, email, profile details, approximate location and latest session activity.</p></div><span className="panel-badge">{users.length} accounts</span></div>
+    <section className="admin-panel" id="admin-users"><div className="panel-heading"><div><span className="muted-kicker">ACCOUNT DIRECTORY</span><h2>Users</h2><p>Account names, email, profile details, approximate location and latest session activity.</p></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('users.csv', shownUsers)}>Export CSV</button><span className="panel-badge">{users.length} accounts</span></div></div>
       <label className="admin-filter"><Search size={15}/><input value={userFilter} onChange={(event) => setUserFilter(event.target.value)} placeholder="Filter users by name, email, phone, or location"/></label>
-      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Name</th><th>Email</th><th>Gender</th><th>Phone</th><th>Approx. location</th><th>Last login</th><th>Status</th><th>Action</th></tr></thead><tbody>{shownUsers.map((person) => <tr key={person.user_id}><td>{person.name || '—'}</td><td>{person.email}</td><td>{person.gender || '—'}</td><td>{person.phone_number || '—'}</td><td>{person.location || 'Unknown'}</td><td>{dateTime(person.last_login)}</td><td><span className={`role-pill ${person.blocked ? 'blocked' : person.role}`}>{person.blocked ? 'Blocked' : person.role}</span></td><td>{person.role === 'admin' ? 'Admin' : <button className="table-action" onClick={() => setBlocked(person)}>{person.blocked ? <Unlock size={13}/> : <Ban size={13}/>} {person.blocked ? 'Unblock' : 'Block'}</button>}</td></tr>)}{!shownUsers.length && <tr><td colSpan="8">No accounts match this filter.</td></tr>}</tbody></table></div>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Name</th><th>Email</th><th>Registered</th><th>Sessions</th><th>Watchlist</th><th>Gender</th><th>Phone</th><th>Approx. location</th><th>Last login</th><th>Status</th><th>Action</th></tr></thead><tbody>{shownUsers.map((person) => <tr key={person.user_id}><td>{person.name || '—'}</td><td>{person.email}</td><td>{dateTime(person.created_at)}</td><td>{person.session_count}</td><td>{person.watchlist_count}</td><td>{person.gender || '—'}</td><td>{person.phone_number || '—'}</td><td>{person.location || 'Unknown'}</td><td>{dateTime(person.last_login)}</td><td><span className={`role-pill ${person.blocked ? 'blocked' : person.role}`}>{person.blocked ? 'Blocked' : person.role}</span></td><td>{person.role === 'admin' ? 'Admin' : <button className="table-action" onClick={() => setBlocked(person)}>{person.blocked ? <Unlock size={13}/> : <Ban size={13}/>} {person.blocked ? 'Unblock' : 'Block'}</button>}</td></tr>)}{!shownUsers.length && <tr><td colSpan="11">No accounts match this filter.</td></tr>}</tbody></table></div>
       <p className="admin-footnote">Passwords are never shown or stored in this dashboard. Account authentication remains managed by Neon.</p>
     </section>
 
-    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">PER TITLE</span><h2>Viewer watch sessions</h2></div><span className="panel-badge">{sessions.length} recent sessions</span></div>
+    <section className="admin-panel" id="admin-sessions"><div className="panel-heading"><div><span className="muted-kicker">PER TITLE</span><h2>Viewer watch sessions</h2></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('sessions.csv', sessions)}>Export CSV</button><span className="panel-badge">{sessions.length} recent sessions</span></div></div>
       <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Movie / series</th><th>User</th><th>Email</th><th>Gender</th><th>Watch time</th><th>Started</th><th>Ended</th></tr></thead><tbody>{sessions.map((session) => <tr key={session.id}><td>{session.movie_title}</td><td>{session.name || 'Unknown user'}</td><td>{session.email || '—'}</td><td>{session.gender || '—'}</td><td>{watchTime(session.active_seconds)}</td><td>{dateTime(session.started_at)}</td><td>{dateTime(session.ended_at)}</td></tr>)}{!sessions.length && <tr><td colSpan="7">No watch sessions recorded yet.</td></tr>}</tbody></table></div>
     </section>
 
-    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">SEARCH TRENDS · LAST 30 DAYS</span><h2>What users search for</h2></div><span className="panel-badge">{searches.length} user / query pairs</span></div>
+    <section className="admin-panel" id="admin-search"><div className="panel-heading"><div><span className="muted-kicker">SEARCH TRENDS · LAST 30 DAYS</span><h2>What users search for</h2></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('searches.csv', searchInsights)}>Export CSV</button><span className="panel-badge">{searchInsights.length} unique terms</span></div></div>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Search term</th><th>Searches</th><th>Unique users</th><th>Catalog matches</th><th>Last searched</th></tr></thead><tbody>{searchInsights.slice(0,20).map((item) => <tr key={item.query}><td>{item.query}</td><td>{item.searches}</td><td>{item.unique_searchers}</td><td>{item.result_count}</td><td>{dateTime(item.last_searched)}</td></tr>)}{!searchInsights.length && <tr><td colSpan="5">Search insights will appear after signed-in users search the catalog.</td></tr>}</tbody></table></div><div className="panel-heading admin-search-detail"><div><h2>Search activity by user</h2><p>Recent account-level search history.</p></div></div>
       <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Search term</th><th>User</th><th>Email</th><th>Searches</th><th>Most recent</th></tr></thead><tbody>{searches.map((search, index) => <tr key={`${search.user_id}-${search.query}-${index}`}><td>{search.query}</td><td>{search.name || '—'}</td><td>{search.email}</td><td>{search.searches}</td><td>{dateTime(search.last_searched)}</td></tr>)}{!searches.length && <tr><td colSpan="5">Search trends will appear as signed-in users search the catalog.</td></tr>}</tbody></table></div>
     </section>
 
-    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">DYNAMIC DROPDOWN OPTIONS</span><h2>Movie field options</h2><p>Add types, genres, and age ratings. Age ratings include a minimum age.</p></div><span className="publish-icon"><Tags size={17}/></span></div>
+    <section className="admin-panel" id="admin-content"><div className="panel-heading"><div><span className="muted-kicker">DYNAMIC DROPDOWN OPTIONS</span><h2>Movie field options</h2><p>Add types, genres, and age ratings. Age ratings include a minimum age.</p></div><span className="publish-icon"><Tags size={17}/></span></div>
       <form className="category-form" onSubmit={saveCategory}><select aria-label="Field option type" value={categoryKind} onChange={(event) => setCategoryKind(event.target.value)}><option value="type">Type</option><option value="genre">Genre</option><option value="age">Age rating</option></select><input aria-label="New category name" value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Option name" maxLength={64} required/>{categoryKind === 'age' && <label className="minimum-age-field">Min age<input aria-label="Minimum age" type="number" min="0" max="120" value={categoryMinimumAge} onChange={(event) => setCategoryMinimumAge(event.target.value)} required/></label>}<button className="button button-primary"><Plus size={14}/> Add option</button></form>
       <div className="category-list">{categories.map((category) => <span key={`${category.kind}-${category.name}`} className="category-item"><b>{category.kind}:</b> {category.name}{category.kind === 'age' && <small>{category.minimum_age}+ minimum</small>}<small>{category.movies} titles</small><button aria-label={`Delete ${category.name}`} onClick={() => deleteCategory(category)} disabled={Number(category.movies) > 0}><Trash2 size={13}/></button></span>)}</div>
     </section>
@@ -171,9 +190,10 @@ export default function Admin() {
       </form>
     </section>
 
-    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ALL TITLES</span><h2>Catalog</h2></div><span className="panel-badge">{catalog.length} titles</span></div>
+    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ALL TITLES</span><h2>Catalog</h2></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('catalog.csv', catalog)}>Export CSV</button><span className="panel-badge">{catalog.length} titles</span></div></div>
       <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Title</th><th>Type</th><th>Year</th><th>Category</th><th>Rating</th><th>Actions</th></tr></thead><tbody>{catalog.map((item) => <tr key={item.id}><td>{item.title}</td><td>{item.type}</td><td>{item.year}</td><td>{item.genre}</td><td>{item.age_rating}</td><td><div className="button-row"><button className="table-action" onClick={() => { setMovie({ title:item.title,type:item.type,year:String(item.year),rating:String(item.rating),ageRating:item.age_rating,genre:item.genre,duration:item.duration,poster:item.poster,backdrop:item.backdrop||'',description:item.description }); setEditingId(item.id); window.scrollTo({top:document.querySelector('.publish-panel')?.getBoundingClientRect().top + window.scrollY - 90,behavior:'smooth'}) }}>Edit</button><button className="table-action danger" onClick={() => deleteMovie(item)}><Trash2 size={13}/> Delete</button></div></td></tr>)}{!catalog.length && <tr><td colSpan="6">No titles found.</td></tr>}</tbody></table></div>
     </section>
+    <section className="admin-panel" id="admin-audit"><div className="panel-heading"><div><span className="muted-kicker">ADMIN CHANGE HISTORY</span><h2>Audit log</h2><p>Recent content, category, and user status changes performed by admins.</p></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('admin-audit.csv', auditLogs)}>Export CSV</button><span className="panel-badge">{auditLogs.length} records</span></div></div><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Record</th><th>Previous state</th><th>New state</th></tr></thead><tbody>{auditLogs.map((entry) => <tr key={entry.id}><td>{dateTime(entry.created_at)}</td><td>{entry.actor_name || entry.actor_email || entry.actor_user_id}</td><td>{entry.action}</td><td>{entry.target_type} {entry.target_id}</td><td>{entry.previous_state ? JSON.stringify(entry.previous_state) : '—'}</td><td>{entry.new_state ? JSON.stringify(entry.new_state) : '—'}</td></tr>)}{!auditLogs.length && <tr><td colSpan="6">No recorded admin changes yet.</td></tr>}</tbody></table></div></section>
     <p className="analytics-note">Viewing time reflects active time on a title page. The current player is a preview placeholder, so it does not measure licensed video playback.</p>
-  </main>
+  </main></div>
 }

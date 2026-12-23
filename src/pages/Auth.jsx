@@ -115,7 +115,6 @@ export default function Auth() {
         <button className="button button-primary auth-submit" disabled={busy}>{busy ? <LoaderCircle className="spin" size={16}/> : 'Claim first admin role'}</button>
       </form>}
       {message && <p className="form-message form-error">{message}</p>}
-      <button className="text-button" onClick={async () => { await authClient.signOut(); await refresh() }}>Sign out</button>
     </section>
   </main>
 
