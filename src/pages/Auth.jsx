@@ -141,6 +141,7 @@ export default function Auth() {
           }} required/>
           {pairedBirthDate && <p className="age-note">{birthCalendar === 'BS' ? 'AD' : 'BS'} equivalent: {pairedBirthDate}</p>}
           <p className="age-note">Your birth date is used to restrict 18+ titles to adult accounts.</p>
+          <p className="age-note">Your approximate city and country may be estimated from your IP address for account administration. This can be inaccurate.</p>
         </>}
         <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required/></label>
         <label>Password<div className="password-wrap"><input type={showPassword ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} minLength={8} required/><button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((current) => !current)}>{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div></label>

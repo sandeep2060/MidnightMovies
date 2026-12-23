@@ -3,10 +3,10 @@ CREATE SEQUENCE IF NOT EXISTS public.movies_id_seq;
 CREATE TABLE IF NOT EXISTS public.movies (
   id integer PRIMARY KEY DEFAULT nextval('public.movies_id_seq'),
   title text NOT NULL,
-  type text NOT NULL CHECK (type IN ('Movie', 'Series')),
+  type text NOT NULL,
   year smallint NOT NULL,
   rating numeric(3,1) NOT NULL CHECK (rating BETWEEN 0 AND 10),
-  age_rating text NOT NULL DEFAULT '16+' CHECK (age_rating IN ('13+', '16+', '18+')),
+  age_rating text NOT NULL DEFAULT '16+',
   genre text NOT NULL,
   duration text NOT NULL,
   poster_url text NOT NULL,
@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS public.app_user_profiles (
   birth_date date NOT NULL CHECK (birth_date <= CURRENT_DATE),
   birth_calendar text NOT NULL CHECK (birth_calendar IN ('AD', 'BS')),
   phone_number text UNIQUE CHECK (phone_number IS NULL OR phone_number ~ '^\+[1-9][0-9]{7,14}$'),
+  city text,
+  country text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -60,6 +62,23 @@ CREATE INDEX IF NOT EXISTS movie_view_sessions_started_at_idx
 CREATE INDEX IF NOT EXISTS movie_view_sessions_movie_user_idx
   ON public.movie_view_sessions (movie_id, user_id);
 
+CREATE TABLE IF NOT EXISTS public.movie_categories (
+  name text PRIMARY KEY CHECK (length(trim(name)) BETWEEN 1 AND 64),
+  kind text NOT NULL CHECK (kind IN ('genre', 'type', 'age')) DEFAULT 'genre',
+  minimum_age smallint CHECK ((kind = 'age' AND minimum_age BETWEEN 0 AND 120) OR (kind <> 'age' AND minimum_age IS NULL)),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.user_searches (
+  id bigserial PRIMARY KEY,
+  user_id text NOT NULL,
+  query text NOT NULL CHECK (length(trim(query)) BETWEEN 2 AND 120),
+  searched_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS user_searches_user_time_idx ON public.user_searches (user_id, searched_at DESC);
+CREATE INDEX IF NOT EXISTS user_searches_query_idx ON public.user_searches (lower(query), searched_at DESC);
+
 INSERT INTO public.movies (id, title, type, year, rating, genre, duration, poster_url, backdrop_url, description)
 VALUES
   (1, 'Dune: Part Two', 'Movie', 2024, 8.5, 'Sci-Fi', '2h 46m', 'https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ', 'https://image.tmdb.org/t/p/w1280/xOMo8BRK7PfcJv9JCnx7s5hj0PX', 'Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family.'),
@@ -77,3 +96,35 @@ VALUES
 ON CONFLICT (id) DO NOTHING;
 
 SELECT setval('public.movies_id_seq', GREATEST((SELECT COALESCE(max(id), 0) FROM public.movies), 1), true);
+
+INSERT INTO public.movie_categories (name)
+SELECT DISTINCT trim(genre) FROM public.movies WHERE trim(genre) <> ''
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO public.movie_categories (name, kind, minimum_age) VALUES
+  ('Movie', 'type', NULL), ('Series', 'type', NULL),
+  ('13+', 'age', 13), ('16+', 'age', 16), ('18+', 'age', 18)
+ON CONFLICT (name) DO UPDATE SET kind = EXCLUDED.kind, minimum_age = EXCLUDED.minimum_age;
+
+DO $$ BEGIN
+  ALTER TABLE public.movies
+    ADD CONSTRAINT movies_genre_category_fk
+    FOREIGN KEY (genre) REFERENCES public.movie_categories(name)
+    ON UPDATE CASCADE ON DELETE RESTRICT;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$ BEGIN
+  ALTER TABLE public.movies
+    ADD CONSTRAINT movies_type_category_fk
+    FOREIGN KEY (type) REFERENCES public.movie_categories(name)
+    ON UPDATE CASCADE ON DELETE RESTRICT;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+DO $$ BEGIN
+  ALTER TABLE public.movies
+    ADD CONSTRAINT movies_age_category_fk
+    FOREIGN KEY (age_rating) REFERENCES public.movie_categories(name)
+    ON UPDATE CASCADE ON DELETE RESTRICT;
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;

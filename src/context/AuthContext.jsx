@@ -19,6 +19,12 @@ export function AuthProvider({ children }) {
       if (nextUser) {
         try {
           const profile = await apiRequest('/me')
+          if (profile.blocked) {
+            await authClient.signOut()
+            setUser(null)
+            setRole('viewer')
+            return null
+          }
           setRole(profile.role || 'viewer')
         } catch {
           setRole('viewer')

@@ -14,6 +14,7 @@ import { useAuth } from './context/AuthContext'
 export default function App() {
   const { user } = useAuth()
   const [movies, setMovies] = useState(localMovies)
+  const [categories, setCategories] = useState([])
   const [savedIds, setSavedIds] = useState(() => {
     try { return JSON.parse(localStorage.getItem('midnightmovies-list') || '[]') } catch { return [] }
   })
@@ -22,6 +23,7 @@ export default function App() {
       try {
         const result = await apiRequest('/movies', { auth: false })
         if (result.movies?.length) setMovies(result.movies)
+        if (result.categories?.length) setCategories(result.categories)
       } catch { /* Keep the local starter catalog available while Neon is being configured. */ }
     }
     loadMovies()
@@ -54,7 +56,7 @@ export default function App() {
   }
   return <div className="app-shell"><Navbar/><Routes>
     <Route path="/" element={<Home movies={movies} savedIds={savedIds} onToggle={onToggle}/>}/>
-    <Route path="/explore" element={<Explore movies={movies} savedIds={savedIds} onToggle={onToggle}/>}/>
+    <Route path="/explore" element={<Explore movies={movies} categories={categories} savedIds={savedIds} onToggle={onToggle}/>}/>
     <Route path="/watch/:id" element={<Watch movies={movies} savedIds={savedIds} onToggle={onToggle}/>}/>
     <Route path="/my-list" element={<MyList movies={movies} savedIds={savedIds} onToggle={onToggle}/>}/>
     <Route path="/auth" element={<Auth/>}/>

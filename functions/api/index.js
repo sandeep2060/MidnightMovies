@@ -3,6 +3,7 @@ import { Pool } from 'pg'
 import { attachDatabasePool } from '@neon/functions'
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { isIP } from 'node:net'
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 })
 attachDatabasePool(pool)
@@ -31,7 +32,7 @@ function corsHeaders(request) {
   return {
     'Access-Control-Allow-Origin': origin ?? 'https://midnightmovies.vercel.app',
     'Access-Control-Allow-Headers': 'authorization, content-type',
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
   }
@@ -72,6 +73,29 @@ function movieFields() {
     poster_url AS poster, backdrop_url AS backdrop, description`
 }
 
+async function hasMovieCategories(type, genre, ageRating) {
+  const result = await pool.query(`SELECT
+      EXISTS (SELECT 1 FROM public.movie_categories WHERE name=$1 AND kind='type') AS type_ok,
+      EXISTS (SELECT 1 FROM public.movie_categories WHERE name=$2 AND kind='genre') AS genre_ok,
+      EXISTS (SELECT 1 FROM public.movie_categories WHERE name=$3 AND kind='age' AND minimum_age IS NOT NULL) AS age_ok`,
+  [type, genre, ageRating])
+  return result.rows[0].type_ok && result.rows[0].genre_ok && result.rows[0].age_ok
+}
+
+async function approximateLocation(request) {
+  const candidates = [request.headers.get('cf-connecting-ip'), request.headers.get('x-real-ip'), request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()]
+  const ip = candidates.find((candidate) => candidate && isIP(candidate))
+  if (!ip) return { city: null, country: null }
+  try {
+    const response = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}?fields=success,city,country`, { signal: AbortSignal.timeout(2500) })
+    if (!response.ok) return { city: null, country: null }
+    const location = await response.json()
+    return location.success ? { city: location.city || null, country: location.country || null } : { city: null, country: null }
+  } catch {
+    return { city: null, country: null }
+  }
+}
+
 async function handle(request) {
   const url = new URL(request.url)
   const path = url.pathname.replace(/\/$/, '') || '/'
@@ -84,17 +108,25 @@ async function handle(request) {
 
   if (request.method === 'GET' && path === '/movies') {
     const userId = jwks ? await getUser(request) : null
-    const result = await pool.query(`SELECT ${movieFields()} FROM public.movies m
-      WHERE m.age_rating <> '18+' OR EXISTS (
+    const [result, filterResult] = await Promise.all([pool.query(`SELECT ${movieFields()} FROM public.movies m
+      LEFT JOIN public.movie_categories agecat ON agecat.name = m.age_rating AND agecat.kind = 'age'
+      WHERE COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
-        WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - INTERVAL '18 years'
-      ) ORDER BY m.id`, [userId])
-    return json({ movies: result.rows })
+        WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
+      ) ORDER BY m.id`, [userId]), pool.query('SELECT name, kind, minimum_age FROM public.movie_categories ORDER BY kind, lower(name)')])
+    return json({ movies: result.rows, categories: filterResult.rows })
   }
 
   const identity = await requireUser(request)
   if (!identity) return error(jwks ? 'Sign in to continue.' : 'Neon Auth is not configured yet.', jwks ? 401 : 503)
   const { userId } = identity
+
+  if (request.method === 'GET' && path === '/me') {
+    const account = await pool.query('SELECT banned FROM neon_auth."user" WHERE id = $1::uuid', [userId])
+    return json({ userId, role: await roleFor(userId), blocked: Boolean(account.rows[0]?.banned) })
+  }
+  const accountStatus = await pool.query('SELECT banned FROM neon_auth."user" WHERE id = $1::uuid', [userId])
+  if (accountStatus.rows[0]?.banned) return error('This account has been blocked by an administrator.', 403)
 
   if (request.method === 'POST' && path === '/profile') {
     const body = await readJson(request)
@@ -109,15 +141,14 @@ async function handle(request) {
       || parsedDate.toISOString().slice(0, 10) !== birthDate || parsedDate > new Date()) {
       return error('Enter a valid gender, contact number, and date of birth.')
     }
-    await pool.query(`INSERT INTO public.app_user_profiles (user_id, gender, birth_date, birth_calendar, phone_number)
-      VALUES ($1, $2, $3::date, $4, $5)
+    const location = await approximateLocation(request)
+    await pool.query(`INSERT INTO public.app_user_profiles (user_id, gender, birth_date, birth_calendar, phone_number, city, country)
+      VALUES ($1, $2, $3::date, $4, $5, $6, $7)
       ON CONFLICT (user_id) DO UPDATE SET gender = EXCLUDED.gender, birth_date = EXCLUDED.birth_date,
-        birth_calendar = EXCLUDED.birth_calendar, phone_number = EXCLUDED.phone_number, updated_at = now()`, [userId, gender, birthDate, birthCalendar, phoneNumber])
+        birth_calendar = EXCLUDED.birth_calendar, phone_number = EXCLUDED.phone_number,
+        city = EXCLUDED.city, country = EXCLUDED.country, updated_at = now()`,
+    [userId, gender, birthDate, birthCalendar, phoneNumber, location.city, location.country])
     return json({ saved: true }, 201)
-  }
-
-  if (request.method === 'GET' && path === '/me') {
-    return json({ userId, role: await roleFor(userId) })
   }
 
   if (request.method === 'POST' && path === '/admin/bootstrap') {
@@ -153,9 +184,10 @@ async function handle(request) {
     const result = await pool.query(`SELECT m.${movieFields().replaceAll(', ', ', m.')}
       FROM public.watchlist_items w
       JOIN public.movies m ON m.id = w.movie_id
-      WHERE w.user_id = $1 AND (m.age_rating <> '18+' OR EXISTS (
+      LEFT JOIN public.movie_categories agecat ON agecat.name = m.age_rating AND agecat.kind = 'age'
+      WHERE w.user_id = $1 AND (COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
-        WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - INTERVAL '18 years'
+        WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
       ))
       ORDER BY w.added_at DESC`, [userId])
     return json({ movies: result.rows })
@@ -165,10 +197,12 @@ async function handle(request) {
     const body = await readJson(request)
     const movieId = Number(body?.movieId)
     if (!Number.isInteger(movieId)) return error('movieId must be an integer.')
-    const allowed = await pool.query(`SELECT m.age_rating <> '18+' OR EXISTS (
+    const allowed = await pool.query(`SELECT COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
-        WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - INTERVAL '18 years'
-      ) AS allowed FROM public.movies m WHERE m.id = $1`, [movieId, userId])
+        WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
+      ) AS allowed FROM public.movies m
+      LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
+      WHERE m.id = $1`, [movieId, userId])
     if (!allowed.rowCount) return error('Movie not found.', 404)
     if (!allowed.rows[0].allowed) return error('This title is only available to verified adult accounts.', 403)
     const result = await pool.query(`INSERT INTO public.watchlist_items (user_id, movie_id)
@@ -190,15 +224,25 @@ async function handle(request) {
     const body = await readJson(request)
     const movieId = Number(body?.movieId)
     if (!Number.isInteger(movieId)) return error('movieId must be an integer.')
-    const allowed = await pool.query(`SELECT m.age_rating <> '18+' OR EXISTS (
+    const allowed = await pool.query(`SELECT COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
-        WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - INTERVAL '18 years'
-      ) AS allowed FROM public.movies m WHERE m.id = $1`, [movieId, userId])
+        WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
+      ) AS allowed FROM public.movies m
+      LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
+      WHERE m.id = $1`, [movieId, userId])
     if (!allowed.rowCount) return error('Movie not found.', 404)
     if (!allowed.rows[0].allowed) return error('This title is only available to verified adult accounts.', 403)
     const result = await pool.query(`INSERT INTO public.movie_view_sessions (user_id, movie_id)
       VALUES ($1, $2) RETURNING id`, [userId, movieId])
     return json({ sessionId: result.rows[0].id }, 201)
+  }
+
+  if (request.method === 'POST' && path === '/searches') {
+    const body = await readJson(request)
+    const query = typeof body?.query === 'string' ? body.query.trim().slice(0, 120) : ''
+    if (query.length < 2) return error('Search must contain at least two characters.')
+    await pool.query('INSERT INTO public.user_searches (user_id, query) VALUES ($1, $2)', [userId, query])
+    return json({ saved: true }, 201)
   }
 
   const viewMatch = path.match(/^\/views\/([0-9a-f-]+)\/(heartbeat|stop)$/i)
@@ -231,7 +275,7 @@ async function handle(request) {
     const duration = typeof body?.duration === 'string' ? body.duration.trim() : ''
     const poster = typeof body?.poster === 'string' ? body.poster.trim() : ''
     const description = typeof body?.description === 'string' ? body.description.trim() : ''
-    if (!title || !['Movie', 'Series'].includes(type) || !['13+', '16+', '18+'].includes(ageRating) || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description) {
+    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !(await hasMovieCategories(type, genre, ageRating))) {
       return error('Complete every movie field with a valid rating, year, and poster URL.')
     }
     const result = await pool.query(`INSERT INTO public.movies
@@ -240,6 +284,89 @@ async function handle(request) {
       RETURNING ${movieFields()}`,
     [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, description])
     return json({ movie: result.rows[0] }, 201)
+  }
+
+  if (request.method === 'GET' && path === '/admin/movies') {
+    const result = await pool.query(`SELECT ${movieFields()} FROM public.movies ORDER BY title`)
+    return json({ movies: result.rows })
+  }
+
+  const movieMatch = path.match(/^\/admin\/movies\/(\d+)$/)
+  if (request.method === 'PUT' && movieMatch) {
+    const body = await readJson(request)
+    const title = typeof body?.title === 'string' ? body.title.trim() : ''
+    const type = body?.type
+    const year = Number(body?.year)
+    const rating = Number(body?.rating)
+    const ageRating = body?.ageRating
+    const genre = typeof body?.genre === 'string' ? body.genre.trim() : ''
+    const duration = typeof body?.duration === 'string' ? body.duration.trim() : ''
+    const poster = typeof body?.poster === 'string' ? body.poster.trim() : ''
+    const description = typeof body?.description === 'string' ? body.description.trim() : ''
+    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !(await hasMovieCategories(type, genre, ageRating))) return error('Complete every movie field with a valid type, category, age rating, and poster URL.')
+    const result = await pool.query(`UPDATE public.movies SET title=$1,type=$2,year=$3,rating=$4,age_rating=$5,genre=$6,duration=$7,poster_url=$8,backdrop_url=$9,description=$10
+      WHERE id=$11 RETURNING ${movieFields()}`,
+    [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, description, Number(movieMatch[1])])
+    return result.rowCount ? json({ movie: result.rows[0] }) : error('Movie not found.', 404)
+  }
+  if (request.method === 'DELETE' && movieMatch) {
+    const result = await pool.query('DELETE FROM public.movies WHERE id = $1 RETURNING id', [Number(movieMatch[1])])
+    return result.rowCount ? json({ deleted: true }) : error('Movie not found.', 404)
+  }
+
+  if (request.method === 'GET' && path === '/admin/categories') {
+    const result = await pool.query(`SELECT c.name, c.kind, c.minimum_age,
+      count(m.id)::integer AS movies FROM public.movie_categories c
+      LEFT JOIN public.movies m ON (c.kind='genre' AND m.genre=c.name) OR (c.kind='type' AND m.type=c.name) OR (c.kind='age' AND m.age_rating=c.name)
+      GROUP BY c.name, c.kind, c.minimum_age ORDER BY c.kind, lower(c.name)`)
+    return json({ categories: result.rows })
+  }
+  if (request.method === 'POST' && path === '/admin/categories') {
+    const body = await readJson(request)
+    const name = typeof body?.name === 'string' ? body.name.trim() : ''
+    const kind = body?.kind
+    const minimumAge = kind === 'age' ? Number(body?.minimumAge) : null
+    if (!name || name.length > 64 || !['genre', 'type', 'age'].includes(kind) || (kind === 'age' && (!Number.isInteger(minimumAge) || minimumAge < 0 || minimumAge > 120))) return error('Enter a valid category name and type; age ratings need a minimum age from 0 to 120.')
+    const result = await pool.query('INSERT INTO public.movie_categories(name, kind, minimum_age) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING name, kind, minimum_age', [name, kind, minimumAge])
+    return result.rowCount ? json({ category: result.rows[0] }, 201) : error('That category name already exists.', 409)
+  }
+  const categoryMatch = path.match(/^\/admin\/categories\/(genre|type|age)\/(.+)$/)
+  if (request.method === 'DELETE' && categoryMatch) {
+    const [, kind, encodedName] = categoryMatch
+    const name = decodeURIComponent(encodedName)
+    const usage = await pool.query(`SELECT count(*)::integer AS used FROM public.movies WHERE
+      ($1='genre' AND genre=$2) OR ($1='type' AND type=$2) OR ($1='age' AND age_rating=$2)`, [kind, name])
+    if (Number(usage.rows[0].used)) return error('This option is used by one or more titles.', 409)
+    const result = await pool.query('DELETE FROM public.movie_categories WHERE name=$1 AND kind=$2 RETURNING name', [name, kind])
+    return result.rowCount ? json({ deleted: true }) : error('Category not found.', 404)
+  }
+
+  if (request.method === 'GET' && path === '/admin/users') {
+    const result = await pool.query(`SELECT u.id::text AS user_id, u.name, u.email, u."createdAt" AS created_at,
+        COALESCE(p.gender, '—') AS gender, p.phone_number,
+        NULLIF(concat_ws(', ', NULLIF(p.city, ''), NULLIF(p.country, '')), '') AS location,
+        COALESCE(r.role, 'viewer') AS role, u.banned AS blocked, s.last_login
+      FROM neon_auth."user" u
+      LEFT JOIN public.app_user_profiles p ON p.user_id=u.id::text
+      LEFT JOIN public.app_user_roles r ON r.user_id=u.id::text
+      LEFT JOIN LATERAL (SELECT max("createdAt") AS last_login FROM neon_auth.session WHERE "userId"=u.id) s ON true
+      ORDER BY u."createdAt" DESC LIMIT 500`)
+    return json({ users: result.rows })
+  }
+
+  const blockMatch = path.match(/^\/admin\/users\/([0-9a-f-]+)\/(block|unblock)$/i)
+  if (request.method === 'POST' && blockMatch) {
+    const targetId = blockMatch[1]
+    const shouldBlock = blockMatch[2] === 'block'
+    if (targetId === userId) return error('You cannot block your own admin account.', 400)
+    const targetRole = await roleFor(targetId)
+    if (targetRole === 'admin') return error('Admin accounts cannot be blocked here.', 403)
+    const result = await pool.query(`UPDATE neon_auth."user" SET banned=$2,
+        "banReason"=$3, "banExpires"=NULL WHERE id=$1::uuid RETURNING id`,
+    [targetId, shouldBlock, shouldBlock ? 'Blocked by Midnight Movies administrator' : null])
+    if (!result.rowCount) return error('User not found.', 404)
+    if (shouldBlock) await pool.query('UPDATE neon_auth.session SET "expiresAt"=now() WHERE "userId"=$1::uuid', [targetId])
+    return json({ blocked: shouldBlock })
   }
 
   if (request.method === 'POST' && path === '/admin/posters') {
@@ -284,15 +411,39 @@ async function handle(request) {
         COALESCE(sum(v.active_seconds), 0)::bigint AS active_seconds
         FROM public.movies m LEFT JOIN public.movie_view_sessions v ON v.movie_id = m.id
         GROUP BY m.id ORDER BY active_seconds DESC, views DESC LIMIT 8`),
-      pool.query(`SELECT v.user_id, count(*)::integer AS views,
+      pool.query(`SELECT v.user_id, u.name, u.email, p.gender, p.phone_number,
+        count(*)::integer AS views,
         COALESCE(sum(v.active_seconds), 0)::bigint AS active_seconds,
         max(v.last_seen_at) AS last_seen,
         COALESCE(r.role, 'viewer') AS role
         FROM public.movie_view_sessions v
+        LEFT JOIN neon_auth."user" u ON u.id::text=v.user_id
+        LEFT JOIN public.app_user_profiles p ON p.user_id=v.user_id
         LEFT JOIN public.app_user_roles r ON r.user_id = v.user_id
-        GROUP BY v.user_id, r.role ORDER BY active_seconds DESC LIMIT 25`),
+        GROUP BY v.user_id, u.name, u.email, p.gender, p.phone_number, r.role ORDER BY active_seconds DESC LIMIT 25`),
     ])
     return json({ summary: summary.rows[0], daily: daily.rows, popular: popular.rows, audience: audience.rows })
+  }
+
+  if (request.method === 'GET' && path === '/admin/viewing-sessions') {
+    const result = await pool.query(`SELECT v.id, v.started_at, v.ended_at, v.active_seconds, m.title AS movie_title,
+        u.id::text AS user_id, u.name, u.email, p.gender
+      FROM public.movie_view_sessions v
+      JOIN public.movies m ON m.id=v.movie_id
+      LEFT JOIN neon_auth."user" u ON u.id::text=v.user_id
+      LEFT JOIN public.app_user_profiles p ON p.user_id=v.user_id
+      ORDER BY v.started_at DESC LIMIT 500`)
+    return json({ sessions: result.rows })
+  }
+
+  if (request.method === 'GET' && path === '/admin/searches') {
+    const result = await pool.query(`SELECT u.id::text AS user_id, u.name, u.email, s.query,
+        count(*)::integer AS searches, max(s.searched_at) AS last_searched
+      FROM public.user_searches s JOIN neon_auth."user" u ON u.id::text=s.user_id
+      WHERE s.searched_at >= now() - interval '30 days'
+      GROUP BY u.id, u.name, u.email, s.query
+      ORDER BY searches DESC, last_searched DESC LIMIT 100`)
+    return json({ searches: result.rows })
   }
 
   return error('Not found.', 404)

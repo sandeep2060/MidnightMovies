@@ -1,27 +1,52 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Activity, Clock3, Film, Plus, RefreshCw, ShieldAlert, Users, X } from 'lucide-react'
+import { Activity, Ban, Clock3, Film, Plus, RefreshCw, Search, ShieldAlert, Tags, Trash2, Unlock, Users, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { apiRequest } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 
 const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', description: '' }
 const minutes = (seconds) => `${Math.floor(Number(seconds || 0) / 60).toLocaleString()} min`
+const watchTime = (seconds) => {
+  const total = Math.max(0, Number(seconds || 0))
+  return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m ${total % 60}s`
+}
+const dateTime = (value) => value ? new Date(value).toLocaleString() : 'Never'
 
 export default function Admin() {
   const { user, role, loading } = useAuth()
   const [analytics, setAnalytics] = useState(null)
+  const [users, setUsers] = useState([])
+  const [sessions, setSessions] = useState([])
+  const [searches, setSearches] = useState([])
+  const [categories, setCategories] = useState([])
+  const [catalog, setCatalog] = useState([])
+  const [userFilter, setUserFilter] = useState('')
+  const [movie, setMovie] = useState(blankMovie)
+  const [editingId, setEditingId] = useState(null)
+  const [categoryName, setCategoryName] = useState('')
+  const [categoryKind, setCategoryKind] = useState('genre')
+  const [categoryMinimumAge, setCategoryMinimumAge] = useState('18')
+  const [posterFile, setPosterFile] = useState(null)
+  const [busy, setBusy] = useState(false)
   const [loadingData, setLoadingData] = useState(true)
   const [error, setError] = useState('')
-  const [movie, setMovie] = useState(blankMovie)
-  const [posterFile, setPosterFile] = useState(null)
-  const [publishing, setPublishing] = useState(false)
   const [notice, setNotice] = useState('')
 
   const load = useCallback(async () => {
     setLoadingData(true)
     setError('')
-    try { setAnalytics(await apiRequest('/admin/analytics')) }
-    catch (cause) { setError(cause.message || 'Could not load analytics.') }
+    try {
+      const [nextAnalytics, nextUsers, nextSessions, nextSearches, nextCategories, nextMovies] = await Promise.all([
+        apiRequest('/admin/analytics'), apiRequest('/admin/users'), apiRequest('/admin/viewing-sessions'),
+        apiRequest('/admin/searches'), apiRequest('/admin/categories'), apiRequest('/admin/movies'),
+      ])
+      setAnalytics(nextAnalytics)
+      setUsers(nextUsers.users)
+      setSessions(nextSessions.sessions)
+      setSearches(nextSearches.searches)
+      setCategories(nextCategories.categories)
+      setCatalog(nextMovies.movies)
+    } catch (cause) { setError(cause.message || 'Could not load admin data.') }
     finally { setLoadingData(false) }
   }, [])
 
@@ -30,41 +55,59 @@ export default function Admin() {
   const chart = useMemo(() => {
     const entries = analytics?.daily ?? []
     const days = Array.from({ length: 14 }, (_, i) => {
-      const d = new Date(); d.setDate(d.getDate() - (13 - i));
+      const d = new Date(); d.setDate(d.getDate() - (13 - i))
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
       return entries.find((entry) => String(entry.day).slice(0, 10) === key) ?? { day: key, views: 0, active_seconds: 0 }
     })
-    const max = Math.max(1, ...days.map((day) => Number(day.views)))
-    return { days, max }
+    return { days, max: Math.max(1, ...days.map((day) => Number(day.views))) }
   }, [analytics])
 
   async function publishMovie(event) {
     event.preventDefault()
-    setPublishing(true)
-    setNotice('')
-    setError('')
+    setBusy(true); setNotice(''); setError('')
     try {
       let poster = movie.poster.trim()
       if (posterFile) {
-        const formData = new FormData()
-        formData.append('file', posterFile)
-        const uploaded = await apiRequest('/admin/posters', { method: 'POST', formData })
-        poster = uploaded.url
+        const formData = new FormData(); formData.append('file', posterFile)
+        poster = (await apiRequest('/admin/posters', { method: 'POST', formData })).url
       }
-      const created = await apiRequest('/admin/movies', {
-        method: 'POST',
-        body: { ...movie, year: Number(movie.year), rating: Number(movie.rating), poster },
-      })
-      setMovie(blankMovie)
-      setPosterFile(null)
-      setNotice(`${created.movie.title} is now in the catalog.`)
+      const body = { ...movie, year: Number(movie.year), rating: Number(movie.rating), poster }
+      const saved = editingId
+        ? await apiRequest(`/admin/movies/${editingId}`, { method: 'PUT', body })
+        : await apiRequest('/admin/movies', { method: 'POST', body })
+      setNotice(`${saved.movie.title} ${editingId ? 'was updated' : 'was added'} to the catalog.`)
+      setMovie(blankMovie); setEditingId(null); setPosterFile(null)
       window.dispatchEvent(new Event('movies-updated'))
       await load()
-    } catch (cause) {
-      setError(cause.message || 'Could not publish this movie.')
-    } finally {
-      setPublishing(false)
-    }
+    } catch (cause) { setError(cause.message || 'Could not save this title.') }
+    finally { setBusy(false) }
+  }
+
+  async function deleteMovie(item) {
+    if (!window.confirm(`Delete “${item.title}” from the catalog?`)) return
+    try {
+      await apiRequest(`/admin/movies/${item.id}`, { method: 'DELETE' })
+      setNotice(`${item.title} was deleted.`); window.dispatchEvent(new Event('movies-updated')); await load()
+    } catch (cause) { setError(cause.message || 'Could not delete this title.') }
+  }
+
+  async function saveCategory(event) {
+    event.preventDefault()
+    try { await apiRequest('/admin/categories', { method: 'POST', body: { name: categoryName, kind: categoryKind, minimumAge: Number(categoryMinimumAge) } }); setCategoryName(''); setNotice('Category created.'); await load() }
+    catch (cause) { setError(cause.message || 'Could not create category.') }
+  }
+
+  async function deleteCategory(category) {
+    if (!window.confirm(`Delete category “${category.name}”? Categories used by titles cannot be deleted.`)) return
+    try { await apiRequest(`/admin/categories/${category.kind}/${encodeURIComponent(category.name)}`, { method: 'DELETE' }); setNotice('Category deleted.'); await load() }
+    catch (cause) { setError(cause.message || 'Could not delete category.') }
+  }
+
+  async function setBlocked(person) {
+    const action = person.blocked ? 'unblock' : 'block'
+    if (!window.confirm(`${action === 'block' ? 'Block' : 'Unblock'} ${person.name || person.email}?`)) return
+    try { await apiRequest(`/admin/users/${person.user_id}/${action}`, { method: 'POST', body: {} }); setNotice(`${person.email} was ${action}ed.`); await load() }
+    catch (cause) { setError(cause.message || `Could not ${action} this user.`) }
   }
 
   if (loading) return <main className="page-content inner-page admin-page"><p>Checking your admin access…</p></main>
@@ -72,9 +115,10 @@ export default function Admin() {
   if (role !== 'admin') return <main className="page-content inner-page admin-page"><div className="admin-denied"><ShieldAlert size={25}/><h1>Admin access required</h1><p>This account does not have the admin role.</p><Link className="button button-ghost" to="/">Back to Midnight Movies</Link></div></main>
 
   const summary = analytics?.summary ?? { movies: 0, viewers: 0, views: 0, active_seconds: 0 }
+  const shownUsers = users.filter((person) => `${person.name} ${person.email} ${person.phone_number} ${person.location}`.toLowerCase().includes(userFilter.toLowerCase()))
   return <main className="page-content inner-page admin-page">
-    <div className="admin-heading"><div><span className="muted-kicker">MIDNIGHT MOVIES / CONTROL ROOM</span><h1>Admin dashboard<span className="red-period">.</span></h1><p>Welcome, {user.name || user.email}. Review activity and publish titles.</p></div><button className="button button-ghost admin-refresh" onClick={load} disabled={loadingData}><RefreshCw size={15} className={loadingData ? 'spin' : ''}/> Refresh</button></div>
-    {error && <div className="admin-alert error">{error}</div>}{notice && <div className="admin-alert success">{notice}</div>}
+    <div className="admin-heading"><div><span className="muted-kicker">MIDNIGHT MOVIES / CONTROL ROOM</span><h1>Admin dashboard<span className="red-period">.</span></h1><p>Welcome, {user.name || user.email}. Manage the catalog and review account activity.</p></div><button className="button button-ghost admin-refresh" onClick={load} disabled={loadingData}><RefreshCw size={15} className={loadingData ? 'spin' : ''}/> Refresh</button></div>
+    {error && <div className="admin-alert error">{error}</div>}{notice && <div className="admin-alert success">{notice}<button aria-label="Dismiss message" onClick={() => setNotice('')}><X size={14}/></button></div>}
     <section className="admin-stats">
       <article className="admin-stat"><span><Film size={17}/> Catalog</span><strong>{Number(summary.movies).toLocaleString()}</strong><small>published titles</small></article>
       <article className="admin-stat"><span><Users size={17}/> Audience</span><strong>{Number(summary.viewers).toLocaleString()}</strong><small>signed-in viewers</small></article>
@@ -91,26 +135,45 @@ export default function Admin() {
       </section>
     </div>
 
-    <section className="admin-panel audience-panel"><div className="panel-heading"><div><span className="muted-kicker">RECENT ENGAGEMENT</span><h2>Viewer activity</h2></div><span className="panel-badge">{analytics?.audience?.length ?? 0} viewers shown</span></div>
-      {analytics?.audience?.length ? <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Viewer ID</th><th>Role</th><th>Sessions</th><th>Active preview time</th><th>Last seen</th></tr></thead><tbody>{analytics.audience.map((person) => <tr key={person.user_id}><td className="viewer-id">{person.user_id}</td><td><span className={`role-pill ${person.role}`}>{person.role}</span></td><td>{person.views}</td><td>{minutes(person.active_seconds)}</td><td>{new Date(person.last_seen).toLocaleString()}</td></tr>)}</tbody></table></div> : <p className="admin-empty">No viewer sessions recorded yet.</p>}
+    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ACCOUNT DIRECTORY</span><h2>Users</h2><p>Account names, email, profile details, approximate location and latest session activity.</p></div><span className="panel-badge">{users.length} accounts</span></div>
+      <label className="admin-filter"><Search size={15}/><input value={userFilter} onChange={(event) => setUserFilter(event.target.value)} placeholder="Filter users by name, email, phone, or location"/></label>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Name</th><th>Email</th><th>Gender</th><th>Phone</th><th>Approx. location</th><th>Last login</th><th>Status</th><th>Action</th></tr></thead><tbody>{shownUsers.map((person) => <tr key={person.user_id}><td>{person.name || '—'}</td><td>{person.email}</td><td>{person.gender || '—'}</td><td>{person.phone_number || '—'}</td><td>{person.location || 'Unknown'}</td><td>{dateTime(person.last_login)}</td><td><span className={`role-pill ${person.blocked ? 'blocked' : person.role}`}>{person.blocked ? 'Blocked' : person.role}</span></td><td>{person.role === 'admin' ? 'Admin' : <button className="table-action" onClick={() => setBlocked(person)}>{person.blocked ? <Unlock size={13}/> : <Ban size={13}/>} {person.blocked ? 'Unblock' : 'Block'}</button>}</td></tr>)}{!shownUsers.length && <tr><td colSpan="8">No accounts match this filter.</td></tr>}</tbody></table></div>
+      <p className="admin-footnote">Passwords are never shown or stored in this dashboard. Account authentication remains managed by Neon.</p>
     </section>
 
-    <section className="admin-panel publish-panel"><div className="panel-heading"><div><span className="muted-kicker">CATALOG MANAGEMENT</span><h2>Publish a movie or series</h2><p>New titles appear in the app catalog after publishing.</p></div><span className="publish-icon"><Plus size={18}/></span></div>
+    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">PER TITLE</span><h2>Viewer watch sessions</h2></div><span className="panel-badge">{sessions.length} recent sessions</span></div>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Movie / series</th><th>User</th><th>Email</th><th>Gender</th><th>Watch time</th><th>Started</th><th>Ended</th></tr></thead><tbody>{sessions.map((session) => <tr key={session.id}><td>{session.movie_title}</td><td>{session.name || 'Unknown user'}</td><td>{session.email || '—'}</td><td>{session.gender || '—'}</td><td>{watchTime(session.active_seconds)}</td><td>{dateTime(session.started_at)}</td><td>{dateTime(session.ended_at)}</td></tr>)}{!sessions.length && <tr><td colSpan="7">No watch sessions recorded yet.</td></tr>}</tbody></table></div>
+    </section>
+
+    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">SEARCH TRENDS · LAST 30 DAYS</span><h2>What users search for</h2></div><span className="panel-badge">{searches.length} user / query pairs</span></div>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Search term</th><th>User</th><th>Email</th><th>Searches</th><th>Most recent</th></tr></thead><tbody>{searches.map((search, index) => <tr key={`${search.user_id}-${search.query}-${index}`}><td>{search.query}</td><td>{search.name || '—'}</td><td>{search.email}</td><td>{search.searches}</td><td>{dateTime(search.last_searched)}</td></tr>)}{!searches.length && <tr><td colSpan="5">Search trends will appear as signed-in users search the catalog.</td></tr>}</tbody></table></div>
+    </section>
+
+    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">DYNAMIC DROPDOWN OPTIONS</span><h2>Movie field options</h2><p>Add types, genres, and age ratings. Age ratings include a minimum age.</p></div><span className="publish-icon"><Tags size={17}/></span></div>
+      <form className="category-form" onSubmit={saveCategory}><select aria-label="Field option type" value={categoryKind} onChange={(event) => setCategoryKind(event.target.value)}><option value="type">Type</option><option value="genre">Genre</option><option value="age">Age rating</option></select><input aria-label="New category name" value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Option name" maxLength={64} required/>{categoryKind === 'age' && <label className="minimum-age-field">Min age<input aria-label="Minimum age" type="number" min="0" max="120" value={categoryMinimumAge} onChange={(event) => setCategoryMinimumAge(event.target.value)} required/></label>}<button className="button button-primary"><Plus size={14}/> Add option</button></form>
+      <div className="category-list">{categories.map((category) => <span key={`${category.kind}-${category.name}`} className="category-item"><b>{category.kind}:</b> {category.name}{category.kind === 'age' && <small>{category.minimum_age}+ minimum</small>}<small>{category.movies} titles</small><button aria-label={`Delete ${category.name}`} onClick={() => deleteCategory(category)} disabled={Number(category.movies) > 0}><Trash2 size={13}/></button></span>)}</div>
+    </section>
+
+    <section className="admin-panel publish-panel"><div className="panel-heading"><div><span className="muted-kicker">CATALOG MANAGEMENT</span><h2>{editingId ? 'Edit title' : 'Publish a movie or series'}</h2><p>New titles appear in the app catalog after publishing.</p></div><span className="publish-icon"><Plus size={18}/></span></div>
       <form className="movie-form" onSubmit={publishMovie}>
         <label className="form-span-2">Title<input value={movie.title} onChange={(e) => setMovie({ ...movie, title: e.target.value })} required maxLength={180}/></label>
-        <label>Type<select value={movie.type} onChange={(e) => setMovie({ ...movie, type: e.target.value })}><option>Movie</option><option>Series</option></select></label>
+        <label>Type<select value={movie.type} onChange={(e) => setMovie({ ...movie, type: e.target.value })} required>{categories.filter((category) => category.kind === 'type').map((category) => <option key={category.name}>{category.name}</option>)}</select></label>
         <label>Release year<input type="number" min="1888" max="2200" value={movie.year} onChange={(e) => setMovie({ ...movie, year: e.target.value })} required/></label>
         <label>Rating<input type="number" min="0" max="10" step="0.1" value={movie.rating} onChange={(e) => setMovie({ ...movie, rating: e.target.value })} required/></label>
-        <label>Age rating<select value={movie.ageRating} onChange={(e) => setMovie({ ...movie, ageRating: e.target.value })}><option>13+</option><option>16+</option><option>18+</option></select></label>
-        <label>Genre<input value={movie.genre} onChange={(e) => setMovie({ ...movie, genre: e.target.value })} required/></label>
+        <label>Age rating<select value={movie.ageRating} onChange={(e) => setMovie({ ...movie, ageRating: e.target.value })} required>{categories.filter((category) => category.kind === 'age').map((category) => <option key={category.name}>{category.name}</option>)}</select></label>
+        <label>Genre<select value={movie.genre} onChange={(e) => setMovie({ ...movie, genre: e.target.value })} required><option value="">Choose genre</option>{categories.filter((category) => category.kind === 'genre').map((category) => <option key={category.name}>{category.name}</option>)}</select></label>
         <label>Duration<input value={movie.duration} onChange={(e) => setMovie({ ...movie, duration: e.target.value })} placeholder="2h 10m or 3 Seasons" required/></label>
         <label className="form-span-2">Poster image<input type="file" accept="image/*" onChange={(e) => setPosterFile(e.target.files?.[0] ?? null)}/><small>Images up to 8 MB upload to Neon Object Storage.</small></label>
         <label className="form-span-2">Or poster URL<input type="url" value={movie.poster} onChange={(e) => setMovie({ ...movie, poster: e.target.value })} placeholder="https://…" required={!posterFile}/></label>
         <label className="form-span-2">Backdrop URL<input type="url" value={movie.backdrop} onChange={(e) => setMovie({ ...movie, backdrop: e.target.value })} placeholder="Optional"/></label>
         <label className="form-span-2">Description<textarea rows="4" value={movie.description} onChange={(e) => setMovie({ ...movie, description: e.target.value })} maxLength={2000} required/></label>
-        <div className="form-actions form-span-2"><span>Only administrators can publish catalog updates.</span><button className="button button-primary" disabled={publishing}>{publishing ? <RefreshCw size={15} className="spin"/> : <Plus size={15}/>} Publish title</button></div>
+        <div className="form-actions form-span-2"><span>Only administrators can publish catalog updates.</span><div className="button-row">{editingId && <button type="button" className="button button-ghost" onClick={() => { setMovie(blankMovie); setEditingId(null); setPosterFile(null) }}>Cancel</button>}<button className="button button-primary" disabled={busy}>{busy ? <RefreshCw size={15} className="spin"/> : editingId ? 'Save changes' : <><Plus size={15}/> Publish title</>}</button></div></div>
       </form>
     </section>
-    <p className="analytics-note">Viewing time counts active time on a title page. The current player is a preview placeholder, so these figures do not represent licensed video playback time.</p>
+
+    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ALL TITLES</span><h2>Catalog</h2></div><span className="panel-badge">{catalog.length} titles</span></div>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Title</th><th>Type</th><th>Year</th><th>Category</th><th>Rating</th><th>Actions</th></tr></thead><tbody>{catalog.map((item) => <tr key={item.id}><td>{item.title}</td><td>{item.type}</td><td>{item.year}</td><td>{item.genre}</td><td>{item.age_rating}</td><td><div className="button-row"><button className="table-action" onClick={() => { setMovie({ title:item.title,type:item.type,year:String(item.year),rating:String(item.rating),ageRating:item.age_rating,genre:item.genre,duration:item.duration,poster:item.poster,backdrop:item.backdrop||'',description:item.description }); setEditingId(item.id); window.scrollTo({top:document.querySelector('.publish-panel')?.getBoundingClientRect().top + window.scrollY - 90,behavior:'smooth'}) }}>Edit</button><button className="table-action danger" onClick={() => deleteMovie(item)}><Trash2 size={13}/> Delete</button></div></td></tr>)}{!catalog.length && <tr><td colSpan="6">No titles found.</td></tr>}</tbody></table></div>
+    </section>
+    <p className="analytics-note">Viewing time reflects active time on a title page. The current player is a preview placeholder, so it does not measure licensed video playback.</p>
   </main>
 }
