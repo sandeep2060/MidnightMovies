@@ -6,6 +6,7 @@ export default function MovieCard({ movie, saved, onToggle }) {
     <Link to={`/watch/${movie.id}`} className="poster-wrap">
       <img src={movie.poster} alt={`${movie.title} poster`} loading="lazy" />
       <span className="poster-rating"><Star size={12} fill="currentColor"/> {movie.rating}</span>
+      <span className="poster-age">{movie.age_rating || '16+'}</span>
       <span className="poster-play">▶</span>
     </Link>
     <div className="card-info">

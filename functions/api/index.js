@@ -68,7 +68,7 @@ async function readJson(request) {
 }
 
 function movieFields() {
-  return `id, title, type, year, rating::text AS rating, genre, duration,
+  return `id, title, type, year, rating::text AS rating, age_rating, genre, duration,
     poster_url AS poster, backdrop_url AS backdrop, description`
 }
 
@@ -83,13 +83,36 @@ async function handle(request) {
   }
 
   if (request.method === 'GET' && path === '/movies') {
-    const result = await pool.query(`SELECT ${movieFields()} FROM public.movies ORDER BY id`)
+    const userId = jwks ? await getUser(request) : null
+    const result = await pool.query(`SELECT ${movieFields()} FROM public.movies m
+      WHERE m.age_rating <> '18+' OR EXISTS (
+        SELECT 1 FROM public.app_user_profiles p
+        WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - INTERVAL '18 years'
+      ) ORDER BY m.id`, [userId])
     return json({ movies: result.rows })
   }
 
   const identity = await requireUser(request)
   if (!identity) return error(jwks ? 'Sign in to continue.' : 'Neon Auth is not configured yet.', jwks ? 401 : 503)
   const { userId } = identity
+
+  if (request.method === 'POST' && path === '/profile') {
+    const body = await readJson(request)
+    const birthDate = typeof body?.birthDate === 'string' ? body.birthDate : ''
+    const gender = body?.gender
+    const birthCalendar = body?.birthCalendar
+    const parsedDate = new Date(`${birthDate}T00:00:00Z`)
+    if (!['male', 'female', 'other'].includes(gender) || !['AD', 'BS'].includes(birthCalendar)
+      || !/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || Number.isNaN(parsedDate.valueOf())
+      || parsedDate.toISOString().slice(0, 10) !== birthDate || parsedDate > new Date()) {
+      return error('Enter a valid gender and date of birth.')
+    }
+    await pool.query(`INSERT INTO public.app_user_profiles (user_id, gender, birth_date, birth_calendar)
+      VALUES ($1, $2, $3::date, $4)
+      ON CONFLICT (user_id) DO UPDATE SET gender = EXCLUDED.gender, birth_date = EXCLUDED.birth_date,
+        birth_calendar = EXCLUDED.birth_calendar, updated_at = now()`, [userId, gender, birthDate, birthCalendar])
+    return json({ saved: true }, 201)
+  }
 
   if (request.method === 'GET' && path === '/me') {
     return json({ userId, role: await roleFor(userId) })
@@ -128,7 +151,10 @@ async function handle(request) {
     const result = await pool.query(`SELECT m.${movieFields().replaceAll(', ', ', m.')}
       FROM public.watchlist_items w
       JOIN public.movies m ON m.id = w.movie_id
-      WHERE w.user_id = $1
+      WHERE w.user_id = $1 AND (m.age_rating <> '18+' OR EXISTS (
+        SELECT 1 FROM public.app_user_profiles p
+        WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - INTERVAL '18 years'
+      ))
       ORDER BY w.added_at DESC`, [userId])
     return json({ movies: result.rows })
   }
@@ -137,6 +163,12 @@ async function handle(request) {
     const body = await readJson(request)
     const movieId = Number(body?.movieId)
     if (!Number.isInteger(movieId)) return error('movieId must be an integer.')
+    const allowed = await pool.query(`SELECT m.age_rating <> '18+' OR EXISTS (
+        SELECT 1 FROM public.app_user_profiles p
+        WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - INTERVAL '18 years'
+      ) AS allowed FROM public.movies m WHERE m.id = $1`, [movieId, userId])
+    if (!allowed.rowCount) return error('Movie not found.', 404)
+    if (!allowed.rows[0].allowed) return error('This title is only available to verified adult accounts.', 403)
     const result = await pool.query(`INSERT INTO public.watchlist_items (user_id, movie_id)
       VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING movie_id`, [userId, movieId])
     if (!result.rowCount) {
@@ -156,6 +188,12 @@ async function handle(request) {
     const body = await readJson(request)
     const movieId = Number(body?.movieId)
     if (!Number.isInteger(movieId)) return error('movieId must be an integer.')
+    const allowed = await pool.query(`SELECT m.age_rating <> '18+' OR EXISTS (
+        SELECT 1 FROM public.app_user_profiles p
+        WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - INTERVAL '18 years'
+      ) AS allowed FROM public.movies m WHERE m.id = $1`, [movieId, userId])
+    if (!allowed.rowCount) return error('Movie not found.', 404)
+    if (!allowed.rows[0].allowed) return error('This title is only available to verified adult accounts.', 403)
     const result = await pool.query(`INSERT INTO public.movie_view_sessions (user_id, movie_id)
       VALUES ($1, $2) RETURNING id`, [userId, movieId])
     return json({ sessionId: result.rows[0].id }, 201)
@@ -186,18 +224,19 @@ async function handle(request) {
     const type = body?.type
     const year = Number(body?.year)
     const rating = Number(body?.rating)
+    const ageRating = body?.ageRating
     const genre = typeof body?.genre === 'string' ? body.genre.trim() : ''
     const duration = typeof body?.duration === 'string' ? body.duration.trim() : ''
     const poster = typeof body?.poster === 'string' ? body.poster.trim() : ''
     const description = typeof body?.description === 'string' ? body.description.trim() : ''
-    if (!title || !['Movie', 'Series'].includes(type) || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description) {
+    if (!title || !['Movie', 'Series'].includes(type) || !['13+', '16+', '18+'].includes(ageRating) || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description) {
       return error('Complete every movie field with a valid rating, year, and poster URL.')
     }
     const result = await pool.query(`INSERT INTO public.movies
-      (title, type, year, rating, genre, duration, poster_url, backdrop_url, description)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      (title, type, year, rating, age_rating, genre, duration, poster_url, backdrop_url, description)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
       RETURNING ${movieFields()}`,
-    [title, type, year, rating, genre, duration, poster, body.backdrop || null, description])
+    [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, description])
     return json({ movie: result.rows[0] }, 201)
   }
 

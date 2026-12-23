@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { apiRequest } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 
-const blankMovie = { title: '', type: 'Movie', year: '', rating: '', genre: '', duration: '', poster: '', backdrop: '', description: '' }
+const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', description: '' }
 const minutes = (seconds) => `${Math.floor(Number(seconds || 0) / 60).toLocaleString()} min`
 
 export default function Admin() {
@@ -101,6 +101,7 @@ export default function Admin() {
         <label>Type<select value={movie.type} onChange={(e) => setMovie({ ...movie, type: e.target.value })}><option>Movie</option><option>Series</option></select></label>
         <label>Release year<input type="number" min="1888" max="2200" value={movie.year} onChange={(e) => setMovie({ ...movie, year: e.target.value })} required/></label>
         <label>Rating<input type="number" min="0" max="10" step="0.1" value={movie.rating} onChange={(e) => setMovie({ ...movie, rating: e.target.value })} required/></label>
+        <label>Age rating<select value={movie.ageRating} onChange={(e) => setMovie({ ...movie, ageRating: e.target.value })}><option>13+</option><option>16+</option><option>18+</option></select></label>
         <label>Genre<input value={movie.genre} onChange={(e) => setMovie({ ...movie, genre: e.target.value })} required/></label>
         <label>Duration<input value={movie.duration} onChange={(e) => setMovie({ ...movie, duration: e.target.value })} placeholder="2h 10m or 3 Seasons" required/></label>
         <label className="form-span-2">Poster image<input type="file" accept="image/*" onChange={(e) => setPosterFile(e.target.files?.[0] ?? null)}/><small>Images up to 8 MB upload to Neon Object Storage.</small></label>

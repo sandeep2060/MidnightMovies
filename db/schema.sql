@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS public.movies (
   type text NOT NULL CHECK (type IN ('Movie', 'Series')),
   year smallint NOT NULL,
   rating numeric(3,1) NOT NULL CHECK (rating BETWEEN 0 AND 10),
+  age_rating text NOT NULL DEFAULT '16+' CHECK (age_rating IN ('13+', '16+', '18+')),
   genre text NOT NULL,
   duration text NOT NULL,
   poster_url text NOT NULL,
@@ -29,6 +30,15 @@ CREATE INDEX IF NOT EXISTS watchlist_items_movie_id_idx
 CREATE TABLE IF NOT EXISTS public.app_user_roles (
   user_id text PRIMARY KEY,
   role text NOT NULL CHECK (role IN ('viewer', 'admin')) DEFAULT 'viewer',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.app_user_profiles (
+  user_id text PRIMARY KEY,
+  gender text NOT NULL CHECK (gender IN ('male', 'female', 'other')),
+  birth_date date NOT NULL CHECK (birth_date <= CURRENT_DATE),
+  birth_calendar text NOT NULL CHECK (birth_calendar IN ('AD', 'BS')),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );

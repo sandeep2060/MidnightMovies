@@ -12,7 +12,7 @@ export default function Home({ movies, savedIds, onToggle }) {
       <div className="hero-content">
         <div className="eyebrow"><span className="live-dot"></span> THE MIDNIGHT PICK</div>
         <h1>{hero.title}</h1>
-        <div className="hero-meta"><span className="match">98% Match</span><span>{hero.year}</span><span className="age-tag">16+</span><span>{hero.duration}</span></div>
+        <div className="hero-meta"><span className="match">98% Match</span><span>{hero.year}</span><span className="age-tag">{hero.age_rating || '16+'}</span><span>{hero.duration}</span></div>
         <p>{hero.description}</p>
         <div className="hero-buttons"><Link className="button button-primary" to={`/watch/${hero.id}`}><Play size={17} fill="currentColor"/> Explore title</Link><button className="button button-ghost" onClick={() => onToggle(hero.id)}>{savedIds.includes(hero.id) ? <Check size={17}/> : <Plus size={17}/>} {savedIds.includes(hero.id) ? 'In My List' : 'My List'}</button></div>
       </div>

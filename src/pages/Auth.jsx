@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { ArrowRight, Film, LoaderCircle, ShieldCheck } from 'lucide-react'
+import { ArrowRight, CircleUserRound, Eye, EyeOff, Film, LoaderCircle, ShieldCheck, UserRound, UsersRound } from 'lucide-react'
+import DateConverter from '@remotemerge/nepali-date-converter'
 import { Link, useNavigate } from 'react-router-dom'
 import { authClient } from '../lib/auth'
 import { apiRequest } from '../lib/api'
@@ -12,6 +13,10 @@ export default function Auth() {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [gender, setGender] = useState('')
+  const [birthCalendar, setBirthCalendar] = useState('AD')
+  const [birthDate, setBirthDate] = useState('')
   const [bootstrapCode, setBootstrapCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -22,10 +27,28 @@ export default function Auth() {
     setMessage('')
     try {
       if (!authConfigured) throw new Error('Neon Auth is not configured yet. Deploy the Neon services first.')
+      let normalizedBirthDate
+      if (mode === 'signup') {
+        if (!gender || !birthDate) throw new Error('Choose a gender and enter your date of birth.')
+        let date
+        try {
+          if (birthCalendar === 'BS') {
+            const converted = new DateConverter(birthDate).toAd()
+            date = `${converted.year}-${String(converted.month).padStart(2, '0')}-${String(converted.date).padStart(2, '0')}`
+          } else {
+            const parsed = new Date(`${birthDate}T00:00:00Z`)
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || Number.isNaN(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== birthDate) throw new Error()
+            date = birthDate
+          }
+        } catch { throw new Error(`Enter a valid ${birthCalendar} date in YYYY-MM-DD format.`) }
+        if (new Date(`${date}T00:00:00Z`) > new Date()) throw new Error('Date of birth cannot be in the future.')
+        normalizedBirthDate = date
+      }
       const result = mode === 'signup'
         ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
         : await authClient.signIn.email({ email: email.trim(), password })
       if (result.error) throw new Error(result.error.message || 'Could not complete authentication.')
+      if (mode === 'signup') await apiRequest('/profile', { method: 'POST', body: { gender, birthDate: normalizedBirthDate, birthCalendar } })
       const nextUser = await refresh()
       navigate(nextUser ? (role === 'admin' ? '/admin' : '/') : '/', { replace: true })
     } catch (cause) {
@@ -74,9 +97,17 @@ export default function Auth() {
       <p className="auth-copy">Save your list and keep your viewing activity in sync.</p>
       <div className="auth-tabs"><button className={mode === 'signin' ? 'selected' : ''} onClick={() => { setMode('signin'); setMessage('') }}>Sign in</button><button className={mode === 'signup' ? 'selected' : ''} onClick={() => { setMode('signup'); setMessage('') }}>Create account</button></div>
       <form className="auth-form" onSubmit={submit}>
-        {mode === 'signup' && <label>Name<input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required/></label>}
+        {mode === 'signup' && <>
+          <label>Name<input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required/></label>
+          <fieldset className="gender-field"><legend>Gender</legend><div className="gender-options">{[
+            { value: 'male', label: 'Male', Icon: UserRound }, { value: 'female', label: 'Female', Icon: CircleUserRound }, { value: 'other', label: 'Other', Icon: UsersRound },
+          ].map(({ value, label, Icon }) => <button type="button" key={value} className={`gender-option ${gender === value ? 'selected' : ''}`} aria-pressed={gender === value} onClick={() => setGender(value)}><Icon size={17}/>{label}</button>)}</div></fieldset>
+          <div className="birth-date-heading"><label htmlFor="birth-calendar">Date of birth</label><select id="birth-calendar" value={birthCalendar} onChange={(e) => { setBirthCalendar(e.target.value); setBirthDate('') }}><option value="AD">AD</option><option value="BS">BS</option></select></div>
+          <input className="birth-date-input" aria-label={`Date of birth (${birthCalendar})`} type={birthCalendar === 'AD' ? 'date' : 'text'} inputMode={birthCalendar === 'BS' ? 'numeric' : undefined} placeholder={birthCalendar === 'BS' ? 'YYYY-MM-DD' : undefined} value={birthDate} onChange={(e) => setBirthDate(e.target.value)} required/>
+          <p className="age-note">Your birth date is used to restrict 18+ titles to adult accounts.</p>
+        </>}
         <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required/></label>
-        <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} minLength={8} required/></label>
+        <label>Password<div className="password-wrap"><input type={showPassword ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} minLength={8} required/><button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((current) => !current)}>{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div></label>
         {message && <p className="form-message form-error">{message}</p>}
         {!authConfigured && <p className="form-message">Neon Auth will be ready after the Neon branch is deployed.</p>}
         <button className="button button-primary auth-submit" disabled={busy || !authConfigured}>{busy ? <LoaderCircle className="spin" size={16}/> : mode === 'signup' ? 'Create account' : 'Sign in'} <ArrowRight size={16}/></button>
