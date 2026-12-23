@@ -117,6 +117,79 @@ async function handle(request) {
     return json({ movies: result.rows, categories: filterResult.rows })
   }
 
+  if (request.method === 'GET' && path === '/home-feed') {
+    const userId = jwks ? await getUser(request) : null
+    const result = await pool.query(`WITH profile AS (
+        SELECT city, country FROM public.app_user_profiles WHERE user_id=$1
+      ), activity AS (
+        SELECT movie_id, count(*) FILTER (WHERE started_at >= now()-interval '24 hours')::integer AS views_24h,
+          count(*) FILTER (WHERE started_at >= now()-interval '7 days')::integer AS views_7d,
+          count(*) FILTER (WHERE started_at >= now()-interval '14 days' AND started_at < now()-interval '7 days')::integer AS views_prev7d,
+          count(*)::integer AS views_all, count(DISTINCT user_id)::integer AS viewers_all,
+          coalesce(sum(active_seconds),0)::integer AS watch_seconds
+        FROM public.movie_view_sessions GROUP BY movie_id
+      ), local_activity AS (
+        SELECT v.movie_id, count(*)::integer AS nearby_views
+        FROM public.movie_view_sessions v JOIN public.app_user_profiles p ON p.user_id=v.user_id CROSS JOIN profile me
+        WHERE (me.city IS NOT NULL AND lower(p.city)=lower(me.city))
+           OR (me.city IS NULL AND me.country IS NOT NULL AND lower(p.country)=lower(me.country))
+        GROUP BY v.movie_id
+      ), saved AS (
+        SELECT movie_id, count(*)::integer AS saves FROM public.watchlist_items GROUP BY movie_id
+      ), searched AS (
+        SELECT m.id AS movie_id, count(s.id)::integer AS searches
+        FROM public.movies m LEFT JOIN public.user_searches s
+          ON lower(s.query) LIKE '%' || lower(m.title) || '%' OR lower(m.title) LIKE '%' || lower(s.query) || '%'
+          OR lower(s.query) LIKE '%' || lower(m.genre) || '%'
+        GROUP BY m.id
+      ), preference AS (
+        SELECT m.genre, count(*)::integer AS affinity FROM public.movie_view_sessions v
+        JOIN public.movies m ON m.id=v.movie_id WHERE v.user_id=$1 GROUP BY m.genre
+      ), unfinished AS (
+        SELECT DISTINCT ON (movie_id) movie_id FROM public.movie_view_sessions
+        WHERE user_id=$1 AND ended_at IS NULL AND last_seen_at >= now()-interval '30 days'
+        ORDER BY movie_id, last_seen_at DESC
+      )
+      SELECT m.${movieFields().replaceAll(', ', ', m.')}, coalesce(a.views_24h,0) AS views_24h, coalesce(a.views_7d,0) AS views_7d,
+        coalesce(a.views_prev7d,0) AS views_prev7d, coalesce(a.views_all,0) AS views_all,
+        coalesce(a.viewers_all,0) AS viewers_all, coalesce(a.watch_seconds,0) AS watch_seconds,
+        coalesce(l.nearby_views,0) AS nearby_views, coalesce(s.saves,0) AS saves,
+        coalesce(q.searches,0) AS searches, coalesce(p.affinity,0) AS genre_affinity,
+        (u.movie_id IS NOT NULL) AS unfinished
+      FROM public.movies m LEFT JOIN activity a ON a.movie_id=m.id
+      LEFT JOIN local_activity l ON l.movie_id=m.id LEFT JOIN saved s ON s.movie_id=m.id
+      LEFT JOIN searched q ON q.movie_id=m.id LEFT JOIN preference p ON p.genre=m.genre
+      LEFT JOIN unfinished u ON u.movie_id=m.id
+      LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
+      WHERE coalesce(agecat.minimum_age,0)=0 OR EXISTS (
+        SELECT 1 FROM public.app_user_profiles ap WHERE ap.user_id=$1
+          AND ap.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
+      )`, [userId])
+    const rows = result.rows
+    const max = (key) => Math.max(1, ...rows.map((movie) => Number(movie[key]) || 0))
+    const maxima = Object.fromEntries(['views_24h','views_7d','views_prev7d','views_all','viewers_all','watch_seconds','nearby_views','saves','searches','genre_affinity','rating','year'].map((key) => [key, max(key)]))
+    const value = (movie, key) => (Number(movie[key]) || 0) / maxima[key]
+    const algorithms = {
+      most_watched: (m) => value(m, 'views_all'),
+      today_trending: (m) => value(m, 'views_24h'),
+      weekly_trending: (m) => value(m, 'views_7d'),
+      rising_fast: (m) => Math.max(0, Number(m.views_7d)-Number(m.views_prev7d)) / maxima.views_7d,
+      most_clicked: (m) => value(m, 'views_all') * .65 + value(m, 'viewers_all') * .35,
+      most_searched: (m) => value(m, 'searches'),
+      local_favorites: (m) => value(m, 'nearby_views'),
+      longest_watch_time: (m) => value(m, 'watch_seconds'),
+      most_saved: (m) => value(m, 'saves'),
+      continue_watching: (m) => m.unfinished ? 2 : 0,
+      for_your_genre: (m) => value(m, 'genre_affinity'),
+      top_rated: (m) => value(m, 'rating'),
+      newest_titles: (m) => value(m, 'year'),
+      discovery_mix: (m) => (value(m,'rating') + (1-value(m,'views_all')) + ((Number(m.id)*37)%101)/101) / 3,
+    }
+    const ranked = Object.fromEntries(Object.entries(algorithms).map(([key, score]) => [key,
+      [...rows].sort((a,b) => score(b)-score(a) || Number(b.rating)-Number(a.rating)).slice(0,8)]))
+    return json({ algorithms: ranked, count: rows.length })
+  }
+
   const identity = await requireUser(request)
   if (!identity) return error(jwks ? 'Sign in to continue.' : 'Neon Auth is not configured yet.', jwks ? 401 : 503)
   const { userId } = identity

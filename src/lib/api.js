@@ -9,8 +9,8 @@ export async function apiRequest(path, { method = 'GET', body, formData, auth = 
   if (auth) {
     const result = await authClient.getSession()
     const token = result.data?.session?.token
-    if (!token) throw new Error('Please sign in to continue.')
-    headers.authorization = `Bearer ${token}`
+    if (!token && auth !== 'optional') throw new Error('Please sign in to continue.')
+    if (token) headers.authorization = `Bearer ${token}`
   }
   const response = await fetch(`${baseUrl.replace(/\/$/, '')}${path}`, {
     method,
