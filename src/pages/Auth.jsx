@@ -12,6 +12,7 @@ export default function Auth() {
   const [mode, setMode] = useState('signin')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
+  const [phoneNumber, setPhoneNumber] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [gender, setGender] = useState('')
@@ -56,6 +57,7 @@ export default function Auth() {
       let normalizedBirthDate
       if (mode === 'signup') {
         if (!gender || !birthDate) throw new Error('Choose a gender and enter your date of birth.')
+        if (!/^\+[1-9]\d{7,14}$/.test(phoneNumber)) throw new Error('Enter your contact number with country code, for example +9779812345678.')
         let date
         try {
           if (birthCalendar === 'BS') {
@@ -74,7 +76,7 @@ export default function Auth() {
         ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
         : await authClient.signIn.email({ email: email.trim(), password })
       if (result.error) throw new Error(result.error.message || 'Could not complete authentication.')
-      if (mode === 'signup') await apiRequest('/profile', { method: 'POST', body: { gender, birthDate: normalizedBirthDate, birthCalendar } })
+      if (mode === 'signup') await apiRequest('/profile', { method: 'POST', body: { gender, birthDate: normalizedBirthDate, birthCalendar, phoneNumber } })
       const nextUser = await refresh()
       navigate(nextUser ? (role === 'admin' ? '/admin' : '/') : '/', { replace: true })
     } catch (cause) {
@@ -127,6 +129,8 @@ export default function Auth() {
       <form className="auth-form" onSubmit={submit}>
         {mode === 'signup' && <>
           <label>Name<input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required/></label>
+          <label>Contact number<input type="tel" inputMode="tel" autoComplete="tel" placeholder="+9779812345678" value={phoneNumber} onChange={(e) => setPhoneNumber(e.target.value.replace(/[\s()-]/g, ''))} aria-describedby="phone-number-help" required/></label>
+          <p className="age-note" id="phone-number-help">Include the + sign and country code. Your number will be verified before phone sign-in is enabled.</p>
           <fieldset className="gender-field"><legend>Gender</legend><div className="gender-options">{[
             { value: 'male', label: 'Male', Icon: UserRound }, { value: 'female', label: 'Female', Icon: CircleUserRound }, { value: 'other', label: 'Other', Icon: UsersRound },
           ].map(({ value, label, Icon }) => <button type="button" key={value} className={`gender-option ${gender === value ? 'selected' : ''}`} aria-pressed={gender === value} onClick={() => setGender(value)}><Icon size={17}/>{label}</button>)}</div></fieldset>

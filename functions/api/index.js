@@ -101,16 +101,18 @@ async function handle(request) {
     const birthDate = typeof body?.birthDate === 'string' ? body.birthDate : ''
     const gender = body?.gender
     const birthCalendar = body?.birthCalendar
+    const phoneNumber = typeof body?.phoneNumber === 'string' ? body.phoneNumber : ''
     const parsedDate = new Date(`${birthDate}T00:00:00Z`)
     if (!['male', 'female', 'other'].includes(gender) || !['AD', 'BS'].includes(birthCalendar)
+      || !/^\+[1-9]\d{7,14}$/.test(phoneNumber)
       || !/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || Number.isNaN(parsedDate.valueOf())
       || parsedDate.toISOString().slice(0, 10) !== birthDate || parsedDate > new Date()) {
-      return error('Enter a valid gender and date of birth.')
+      return error('Enter a valid gender, contact number, and date of birth.')
     }
-    await pool.query(`INSERT INTO public.app_user_profiles (user_id, gender, birth_date, birth_calendar)
-      VALUES ($1, $2, $3::date, $4)
+    await pool.query(`INSERT INTO public.app_user_profiles (user_id, gender, birth_date, birth_calendar, phone_number)
+      VALUES ($1, $2, $3::date, $4, $5)
       ON CONFLICT (user_id) DO UPDATE SET gender = EXCLUDED.gender, birth_date = EXCLUDED.birth_date,
-        birth_calendar = EXCLUDED.birth_calendar, updated_at = now()`, [userId, gender, birthDate, birthCalendar])
+        birth_calendar = EXCLUDED.birth_calendar, phone_number = EXCLUDED.phone_number, updated_at = now()`, [userId, gender, birthDate, birthCalendar, phoneNumber])
     return json({ saved: true }, 201)
   }
 

@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS public.app_user_profiles (
   gender text NOT NULL CHECK (gender IN ('male', 'female', 'other')),
   birth_date date NOT NULL CHECK (birth_date <= CURRENT_DATE),
   birth_calendar text NOT NULL CHECK (birth_calendar IN ('AD', 'BS')),
+  phone_number text UNIQUE CHECK (phone_number IS NULL OR phone_number ~ '^\+[1-9][0-9]{7,14}$'),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
