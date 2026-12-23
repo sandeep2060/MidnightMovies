@@ -7,13 +7,12 @@ import Watch from './pages/Watch'
 import MyList from './pages/MyList'
 import Auth from './pages/Auth'
 import Admin from './pages/Admin'
-import { movies as localMovies } from './data/movies'
 import { apiRequest } from './lib/api'
 import { useAuth } from './context/AuthContext'
 
 export default function App() {
   const { user } = useAuth()
-  const [movies, setMovies] = useState(localMovies)
+  const [movies, setMovies] = useState([])
   const [catalogLoading, setCatalogLoading] = useState(true)
   const [categories, setCategories] = useState([])
   const [savedIds, setSavedIds] = useState(() => {
@@ -23,8 +22,8 @@ export default function App() {
     const loadMovies = async () => {
       try {
         const result = await apiRequest('/movies', { auth: false })
-        if (result.movies?.length) setMovies(result.movies)
-        if (result.categories?.length) setCategories(result.categories)
+        if (Array.isArray(result.movies)) setMovies(result.movies)
+        if (Array.isArray(result.categories)) setCategories(result.categories)
       } catch { /* Keep the local starter catalog available while Neon is being configured. */ }
       finally { setCatalogLoading(false) }
     }

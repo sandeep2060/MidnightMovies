@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Play, Plus, Check, Info, Sparkles } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { hero as localHero } from '../data/movies'
 import MovieRow from '../components/MovieRow'
 import { apiRequest } from '../lib/api'
 
@@ -38,7 +37,7 @@ export default function Home({ movies, catalogLoading, savedIds, onToggle }) {
 
   const resume = feed?.continue_watching?.find((movie) => movie.unfinished)
   const hero = useMemo(() => resume || (feed && mix.length ? feed[mix[0][0]]?.[Math.floor(Math.random() * Math.min(5, feed[mix[0][0]]?.length || 1))] : null)
-    || movies[Math.floor(Math.random() * Math.max(movies.length, 1))] || localHero, [resume, feed, mix, movies])
+    || (movies.length ? movies[Math.floor(Math.random() * movies.length)] : null), [resume, feed, mix, movies])
   const sections = useMemo(() => {
     if (!feed) return []
     const used = new Set([hero?.id])
@@ -51,6 +50,8 @@ export default function Home({ movies, catalogLoading, savedIds, onToggle }) {
       }).slice(0, 6),
     })).filter((section) => section.items.length)
   }, [feed, mix, hero?.id])
+
+  if (!hero) return <main className="page-content inner-page"><div className="empty-state"><span className="muted-kicker">MIDNIGHT MOVIES</span><h3>No titles are published yet</h3><p>The catalog is empty. Check back after an administrator publishes a movie or series.</p></div></main>
 
   return <>
     <section className="hero" style={{'--hero-image': `url(${hero.backdrop || hero.poster})`}}>
