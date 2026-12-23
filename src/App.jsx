@@ -62,7 +62,7 @@ export default function App() {
     <Route path="/watch/:id" element={<Watch movies={movies} savedIds={savedIds} onToggle={onToggle}/>}/>
     <Route path="/my-list" element={<MyList movies={movies} catalogLoading={catalogLoading} savedIds={savedIds} onToggle={onToggle}/>}/>
     <Route path="/auth" element={<Auth/>}/>
-    <Route path="/admin" element={<Admin/>}/>
+    <Route path="/admin/*" element={<Admin/>}/>
     <Route path="*" element={<main className="page-content inner-page"><h1>Page not found</h1><a href="/">Return home</a></main>}/>
   </Routes><footer className="footer"><span className="brand footer-brand">midnight<span className="brand-accent">movies</span></span><span>Made for the love of stories.</span><span>© {new Date().getFullYear()} MidnightMovies</span></footer></div>
 }
