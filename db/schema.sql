@@ -1,0 +1,68 @@
+CREATE SEQUENCE IF NOT EXISTS public.movies_id_seq;
+
+CREATE TABLE IF NOT EXISTS public.movies (
+  id integer PRIMARY KEY DEFAULT nextval('public.movies_id_seq'),
+  title text NOT NULL,
+  type text NOT NULL CHECK (type IN ('Movie', 'Series')),
+  year smallint NOT NULL,
+  rating numeric(3,1) NOT NULL CHECK (rating BETWEEN 0 AND 10),
+  genre text NOT NULL,
+  duration text NOT NULL,
+  poster_url text NOT NULL,
+  backdrop_url text,
+  description text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER SEQUENCE public.movies_id_seq OWNED BY public.movies.id;
+
+CREATE TABLE IF NOT EXISTS public.watchlist_items (
+  user_id text NOT NULL,
+  movie_id integer NOT NULL REFERENCES public.movies(id) ON DELETE CASCADE,
+  added_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, movie_id)
+);
+
+CREATE INDEX IF NOT EXISTS watchlist_items_movie_id_idx
+  ON public.watchlist_items (movie_id);
+
+CREATE TABLE IF NOT EXISTS public.app_user_roles (
+  user_id text PRIMARY KEY,
+  role text NOT NULL CHECK (role IN ('viewer', 'admin')) DEFAULT 'viewer',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.movie_view_sessions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id text NOT NULL,
+  movie_id integer NOT NULL REFERENCES public.movies(id) ON DELETE CASCADE,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
+  ended_at timestamptz,
+  active_seconds integer NOT NULL DEFAULT 0 CHECK (active_seconds >= 0)
+);
+
+CREATE INDEX IF NOT EXISTS movie_view_sessions_started_at_idx
+  ON public.movie_view_sessions (started_at DESC);
+
+CREATE INDEX IF NOT EXISTS movie_view_sessions_movie_user_idx
+  ON public.movie_view_sessions (movie_id, user_id);
+
+INSERT INTO public.movies (id, title, type, year, rating, genre, duration, poster_url, backdrop_url, description)
+VALUES
+  (1, 'Dune: Part Two', 'Movie', 2024, 8.5, 'Sci-Fi', '2h 46m', 'https://image.tmdb.org/t/p/w500/1pdfLvkbY9ohJlCjQH2CZjjYVvJ', 'https://image.tmdb.org/t/p/w1280/xOMo8BRK7PfcJv9JCnx7s5hj0PX', 'Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family.'),
+  (2, 'The Batman', 'Movie', 2022, 7.8, 'Action', '2h 56m', 'https://image.tmdb.org/t/p/w500/74xTEgt7R36Fpooo50r9T25onhq', NULL, 'When a sadistic killer leaves behind a trail of clues, Batman is drawn into Gotham''s underworld.'),
+  (3, 'Interstellar', 'Movie', 2014, 8.7, 'Sci-Fi', '2h 49m', 'https://image.tmdb.org/t/p/w500/gEU2QniE6E77NI6lCU6MlxnbvIx', NULL, 'A team of explorers travels beyond this galaxy to discover whether mankind has a future among the stars.'),
+  (4, 'Oppenheimer', 'Movie', 2023, 8.1, 'Drama', '3h', 'https://image.tmdb.org/t/p/w500/ptpr0kGAckfQkJeJIt8st5dglvd', NULL, 'The story of J. Robert Oppenheimer and his role in the development of the atomic bomb.'),
+  (5, 'Spider-Man: Across the Spider-Verse', 'Movie', 2023, 8.6, 'Animation', '2h 20m', 'https://image.tmdb.org/t/p/w500/8Vt6mWEReuy4Of61Lnj5Xj704m8', NULL, 'Miles Morales catapults across the multiverse, where he encounters a team of Spider-People.'),
+  (6, 'The Dark Knight', 'Movie', 2008, 9.0, 'Action', '2h 32m', 'https://image.tmdb.org/t/p/w500/qJ2tW6WMUDux911r6m7haRef0WH', NULL, 'Batman faces the Joker, a criminal mastermind who plunges Gotham into chaos.'),
+  (7, 'Stranger Things', 'Series', 2016, 8.7, 'Sci-Fi', '4 Seasons', 'https://image.tmdb.org/t/p/w500/49WJfeN0moxb9IPfGn8AIqMGskD', NULL, 'A group of young friends uncover a series of extraordinary mysteries in their small town.'),
+  (8, 'The Last of Us', 'Series', 2023, 8.7, 'Drama', '1 Season', 'https://image.tmdb.org/t/p/w500/uKvVjHNqB5VmOr', NULL, 'A hardened survivor escorts a teenage girl across a dangerous post-apocalyptic world.'),
+  (9, 'Wednesday', 'Series', 2022, 8.1, 'Mystery', '1 Season', 'https://image.tmdb.org/t/p/w500/9PFonBhy4cQy7Jz20NpMygczOkv', NULL, 'Wednesday Addams investigates a murder spree while navigating life at Nevermore Academy.'),
+  (10, 'Breaking Bad', 'Series', 2008, 9.5, 'Drama', '5 Seasons', 'https://image.tmdb.org/t/p/w500/ggFHVNu6YYI5L9pCfOacjizRGt', NULL, 'A chemistry teacher turned criminal builds a dangerous new empire.'),
+  (11, 'The Queen''s Gambit', 'Series', 2020, 8.5, 'Drama', 'Limited Series', 'https://image.tmdb.org/t/p/w500/zU0htwkhNvZem4W2azfX8j7f8t', NULL, 'An orphaned chess prodigy struggles with addiction while pursuing greatness.'),
+  (12, 'Avatar: The Way of Water', 'Movie', 2022, 7.6, 'Adventure', '3h 12m', 'https://image.tmdb.org/t/p/w500/t6HIqrRAclMCA60NsSmeqe9RmNV', NULL, 'The Sully family seeks refuge with an oceanic clan on Pandora.')
+ON CONFLICT (id) DO NOTHING;
+
+SELECT setval('public.movies_id_seq', GREATEST((SELECT COALESCE(max(id), 0) FROM public.movies), 1), true);

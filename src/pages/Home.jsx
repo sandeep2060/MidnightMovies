@@ -1,9 +1,10 @@
 import { Play, Plus, Check, Info } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { hero, movies } from '../data/movies'
+import { hero as localHero } from '../data/movies'
 import MovieRow from '../components/MovieRow'
 
-export default function Home({ savedIds, onToggle }) {
+export default function Home({ movies, savedIds, onToggle }) {
+  const hero = movies.find(m => m.id === localHero.id) || localHero
   const featured = movies.filter(m => m.id !== hero.id)
   return <>
     <section className="hero" style={{'--hero-image': `url(${hero.backdrop})`}}>

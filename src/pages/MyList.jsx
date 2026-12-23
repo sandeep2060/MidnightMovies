@@ -1,9 +1,8 @@
 import { Bookmark } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { movies } from '../data/movies'
 import MovieCard from '../components/MovieCard'
 
-export default function MyList({ savedIds, onToggle }) {
+export default function MyList({ movies, savedIds, onToggle }) {
   const saved = movies.filter(m => savedIds.includes(m.id))
   return <main className="page-content inner-page">
     <div className="page-intro"><span className="muted-kicker">YOUR COLLECTION</span><h1>My List<span className="red-period">.</span></h1><p>Keep the good stories close for later.</p></div>

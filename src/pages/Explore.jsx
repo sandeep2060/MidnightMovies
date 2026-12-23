@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react'
 import { Search, SlidersHorizontal, X } from 'lucide-react'
-import { movies, genres } from '../data/movies'
+import { genres } from '../data/movies'
 import MovieCard from '../components/MovieCard'
 
-export default function Explore({ savedIds, onToggle }) {
+export default function Explore({ movies, savedIds, onToggle }) {
   const [query, setQuery] = useState('')
   const [genre, setGenre] = useState('All')
   const [type, setType] = useState('All')

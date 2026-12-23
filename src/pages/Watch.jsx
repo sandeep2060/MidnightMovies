@@ -1,10 +1,40 @@
+import { useEffect, useRef } from 'react'
 import { ArrowLeft, Bookmark, Check, Info, Play, Star } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
-import { movies } from '../data/movies'
+import { apiRequest } from '../lib/api'
+import { useAuth } from '../context/AuthContext'
 
-export default function Watch({ savedIds, onToggle }) {
+export default function Watch({ movies, savedIds, onToggle }) {
   const { id } = useParams()
+  const { user } = useAuth()
   const movie = movies.find(m => m.id === Number(id))
+  const sessionId = useRef(null)
+  useEffect(() => {
+    if (!user || !movie) return
+    let cancelled = false
+    let heartbeat
+    apiRequest('/views/start', { method: 'POST', body: { movieId: movie.id } })
+      .then(({ sessionId: id }) => {
+        if (cancelled) {
+          apiRequest(`/views/${id}/stop`, { method: 'POST' }).catch(() => {})
+          return
+        }
+        sessionId.current = id
+        heartbeat = window.setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            apiRequest(`/views/${id}/heartbeat`, { method: 'POST' }).catch(() => {})
+          }
+        }, 15000)
+      }).catch(() => {})
+    return () => {
+      cancelled = true
+      if (heartbeat) window.clearInterval(heartbeat)
+      if (sessionId.current) {
+        apiRequest(`/views/${sessionId.current}/stop`, { method: 'POST' }).catch(() => {})
+        sessionId.current = null
+      }
+    }
+  }, [movie?.id, user?.id])
   if (!movie) return <main className="page-content inner-page"><h1>Title not found</h1><Link to="/explore">Back to explore</Link></main>
   return <main className="page-content inner-page watch-page">
     <Link to="/explore" className="back-link"><ArrowLeft size={16}/> Back to explore</Link>
