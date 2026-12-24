@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { FileImage, FileVideo2, UploadCloud, X } from 'lucide-react'
 import { playbackSource } from '../lib/playback'
+import { attachManifestPlayer } from '../lib/manifestPlayer'
 
 export default function UploadDropzone({ label, accept, file, currentUrl = '', previewKind, helper, disabled = false, progress = null, onSelect }) {
   const inputRef = useRef(null)
@@ -17,20 +18,8 @@ export default function UploadDropzone({ label, accept, file, currentUrl = '', p
   const playback = previewKind === 'video' && !file ? playbackSource(previewUrl) : null
   useEffect(() => {
     const video = videoPreviewRef.current
-    if (!video || playback?.kind !== 'hls') return undefined
-    if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = playback.url
-      return () => { video.removeAttribute('src'); video.load() }
-    }
-    let cancelled = false
-    let player
-    import('hls.js').then(({ default: Hls }) => {
-      if (cancelled || !Hls.isSupported()) return
-      player = new Hls({ capLevelToPlayerSize: true, startLevel: -1, maxBufferLength: 12, maxMaxBufferLength: 24 })
-      player.loadSource(playback.url)
-      player.attachMedia(video)
-    })
-    return () => { cancelled = true; player?.destroy() }
+    if (!video || !['hls', 'dash'].includes(playback?.kind)) return undefined
+    return attachManifestPlayer(video, playback, { maxBufferLength: 12, maxMaxBufferLength: 24 })
   }, [playback?.kind, playback?.url])
   const select = (nextFile) => {
     if (disabled) return
@@ -50,7 +39,7 @@ export default function UploadDropzone({ label, accept, file, currentUrl = '', p
     const dropped = event.dataTransfer.files?.[0]
     if (dropped) select(dropped)
   }
-  const isDirectVideo = previewKind === 'video' && (file || playback?.kind === 'video' || playback?.kind === 'hls')
+  const isDirectVideo = previewKind === 'video' && (file || ['video', 'hls', 'dash'].includes(playback?.kind))
   const embedUrl = playback?.kind === 'embed' ? playback.url : null
   return <div className="media-drop-field">
     <span className="media-drop-label">{label}</span>
@@ -63,7 +52,7 @@ export default function UploadDropzone({ label, accept, file, currentUrl = '', p
     </div>
     {fileError && <small className="media-drop-error" role="alert">{fileError}</small>}
     {previewUrl && <div className={`media-preview ${previewKind === 'image' ? 'image-preview' : 'video-preview'}`}>
-      {previewKind === 'image' ? <img src={previewUrl} alt={`${label} preview`}/> : isDirectVideo ? <video ref={videoPreviewRef} src={file || playback?.kind === 'video' ? previewUrl : undefined} controls playsInline preload="metadata">Video preview is unavailable in this browser.</video> : embedUrl ? <iframe src={embedUrl} title="Video preview" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen" allowFullScreen/> : <div className="preview-link-fallback"><FileVideo2 size={19}/><span>Use a direct video/HLS URL or official YouTube/Vimeo link.</span></div>}
+      {previewKind === 'image' ? <img src={previewUrl} alt={`${label} preview`}/> : isDirectVideo ? <video ref={videoPreviewRef} src={file || playback?.kind === 'video' ? previewUrl : undefined} controls playsInline preload="metadata">Video preview is unavailable in this browser.</video> : embedUrl ? <iframe src={embedUrl} title="Video preview" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen" allowFullScreen/> : <div className="preview-link-fallback"><FileVideo2 size={19}/><span>Use a direct video link, HLS (.m3u8), DASH (.mpd), or official YouTube/Vimeo embed.</span></div>}
       <span className="preview-caption">{file ? 'Selected file preview' : 'Current source preview'}</span>
     </div>}
   </div>

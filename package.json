@@ -16,6 +16,7 @@
     "@neon/env": "^2.1.32",
     "@neon/functions": "^0.11.0",
     "@remotemerge/nepali-date-converter": "^1.2.7",
+    "dashjs": "^5.3.0",
     "hls.js": "^1.7.5",
     "jose": "^6.3.1",
     "lucide-react": "^0.468.0",

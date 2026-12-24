@@ -158,9 +158,16 @@ function validPlaybackUrl(value) {
       return Boolean(url.pathname === '/watch' ? url.searchParams.get('v') : url.pathname.match(/\/(?:embed|shorts|live)\/([^/]+)/)?.[1])
     }
     if (host === 'vimeo.com' || host === 'player.vimeo.com') return Boolean(url.pathname.match(/\/(?:video\/)?(\d+)(?:\/|$)/)?.[1])
-    return /\.(mp4|m4v|webm|ogv|ogg|mov|m3u8)$/i.test(url.pathname)
+    const pathname = decodeURIComponent(url.pathname).toLowerCase()
+    if (/\.(mp4|m4v|webm|ogv|ogg|mov|m3u8|mpd)$/.test(pathname)) return true
+    const hints = [...url.searchParams.entries()]
+      .filter(([key]) => /^(format|type|mime|mimetype|content-type|response-content-type)$/i.test(key))
+      .map(([, hint]) => hint.toLowerCase())
+    return hints.some((hint) => /(?:mpegurl|m3u8|dash\+xml|^\.?mpd$)/.test(hint) || /^video\//.test(hint) || /^\.?[a-z0-9]+$/.test(hint) && /^(?:\.?mp4|\.?m4v|\.?webm|\.?ogv|\.?ogg|\.?mov)$/i.test(hint))
   } catch { return false }
 }
+
+const playbackSourceHelp = 'Use a direct video file, HLS (.m3u8), MPEG-DASH (.mpd), or an official YouTube/Vimeo link. Signed media URLs can include a format or MIME type hint.'
 
 async function prepareMovieInput(body, defaultStatus = 'published') {
   const contentStatus = body?.contentStatus ?? defaultStatus
@@ -204,7 +211,7 @@ async function prepareMovieInput(body, defaultStatus = 'published') {
   if (missing.length) return { error: `Complete the required fields: ${missing.join(', ')}.` }
   if (contentStatus === 'scheduled' && (!scheduledFor || new Date(scheduledFor) <= new Date())) return { error: 'Choose a future date and time for scheduled publication.' }
   if (!validMediaUrl(video) || !validMediaUrl(trailer) || !validMediaUrl(poster) || !validMediaUrl(backdrop)) return { error: 'Artwork, playback, trailer, and backdrop links must use http or https.' }
-  if (video && !validPlaybackUrl(video)) return { error: 'Use a direct MP4, WebM, MOV, OGV, or HLS link, or an official YouTube/Vimeo link. Web pages are not supported as playback sources.' }
+  if (video && !validPlaybackUrl(video)) return { error: playbackSourceHelp }
 
   const categories = await resolveMovieCategories(rawType, rawGenre, rawAgeRating)
   const missingCategories = [
@@ -511,7 +518,7 @@ async function handle(request) {
     const missing = [!title && 'title', (!Number.isInteger(year) || year < 1888 || year > 2200) && 'release year', (!String(body?.rating ?? '').trim() || !Number.isFinite(rating) || rating < 0 || rating > 10) && 'rating', !genre && 'genre', !duration && 'duration', !poster && 'poster', !description && 'description', !video && 'playback source'].filter(Boolean)
     if (missing.length) return error(`Complete the required fields: ${missing.join(', ')}.`)
     if (!validMediaUrl(video) || !validMediaUrl(trailer) || (body.backdrop && !validMediaUrl(body.backdrop))) return error('Playback, trailer, and backdrop links must use http or https.')
-    if (!validPlaybackUrl(video)) return error('Use a direct MP4, WebM, MOV, OGV, or HLS link, or an official YouTube/Vimeo link. Web pages are not supported as playback sources.')
+    if (!validPlaybackUrl(video)) return error(playbackSourceHelp)
     const categoryValues = await resolveMovieCategories(type, genre, ageRating)
     const missingCategories = [!categoryValues.type_name && 'type', !categoryValues.genre_name && 'genre', !categoryValues.age_name && 'age rating'].filter(Boolean)
     if (missingCategories.length) return error(`Neon could not match the selected ${missingCategories.join(', ')}. Received type “${String(type ?? '')}”, genre “${genre}”, age rating “${String(ageRating ?? '')}”. Refresh the options and retry.`)
@@ -572,7 +579,7 @@ async function handle(request) {
     const missing = [!title && 'title', (!Number.isInteger(year) || year < 1888 || year > 2200) && 'release year', (!String(body?.rating ?? '').trim() || !Number.isFinite(rating) || rating < 0 || rating > 10) && 'rating', !genre && 'genre', !duration && 'duration', !poster && 'poster', !description && 'description', !video && 'playback source'].filter(Boolean)
     if (missing.length) return error(`Complete the required fields: ${missing.join(', ')}.`)
     if (!validMediaUrl(video) || !validMediaUrl(trailer) || (body.backdrop && !validMediaUrl(body.backdrop))) return error('Playback, trailer, and backdrop links must use http or https.')
-    if (video && !validPlaybackUrl(video)) return error('Use a direct MP4, WebM, MOV, OGV, or HLS link, or an official YouTube/Vimeo link. Web pages are not supported as playback sources.')
+    if (video && !validPlaybackUrl(video)) return error(playbackSourceHelp)
     const categoryValues = await resolveMovieCategories(type, genre, ageRating)
     const missingCategories = [!categoryValues.type_name && 'type', !categoryValues.genre_name && 'genre', !categoryValues.age_name && 'age rating'].filter(Boolean)
     if (missingCategories.length) return error(`Neon could not match the selected ${missingCategories.join(', ')}. Received type “${String(type ?? '')}”, genre “${genre}”, age rating “${String(ageRating ?? '')}”. Refresh the options and retry.`)
@@ -882,7 +889,7 @@ async function handle(request) {
   if (path === '/admin/series/episodes' && request.method === 'POST') {
     const body=await readJson(request); const seasonId=Number(body?.seasonId); const episodeNumber=Number(body?.episodeNumber); const title=typeof body?.title==='string'?body.title.trim():''
     if(!Number.isInteger(seasonId)||!Number.isInteger(episodeNumber)||episodeNumber<1||!title) return error('Choose a season and enter an episode number and title.')
-    const videoUrl=body.videoUrl||null; if(videoUrl&&!validMediaUrl(videoUrl)) return error('Episode playback URL must use http or https.')
+    const videoUrl=body.videoUrl||null; if(videoUrl&&!validPlaybackUrl(videoUrl)) return error(`Episode playback URL is unsupported. ${playbackSourceHelp}`)
     const result=await pool.query(`INSERT INTO public.series_episodes(season_id,episode_number,title,synopsis,duration,poster_url,video_url,release_date,sort_order)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[seasonId,episodeNumber,title,body.synopsis||null,body.duration||null,body.posterUrl||null,videoUrl,body.releaseDate||null,Number(body.sortOrder)||0])
     await recordAdminAction(userId,'series.episode.created','series_episode',result.rows[0].id,null,result.rows[0]); return json({episode:result.rows[0]},201)
