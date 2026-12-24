@@ -121,17 +121,36 @@ async function handle(request) {
 
   if (request.method === 'GET' && path === '/movies') {
     const userId = jwks ? await getUser(request) : null
+    const isAdmin = userId ? await requireAdmin(userId) : false
     const [result, filterResult] = await Promise.all([pool.query(`SELECT ${movieFields()} FROM public.movies m
       LEFT JOIN public.movie_categories agecat ON agecat.name = m.age_rating AND agecat.kind = 'age'
-      WHERE COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
+      WHERE $2::boolean OR COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
         WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
-      ) ORDER BY m.id`, [userId]), pool.query('SELECT name, kind, minimum_age FROM public.movie_categories ORDER BY kind, lower(name)')])
+      ) ORDER BY m.id`, [userId, isAdmin]), pool.query('SELECT name, kind, minimum_age FROM public.movie_categories ORDER BY kind, lower(name)')])
     return json({ movies: result.rows, categories: filterResult.rows })
+  }
+
+  if (request.method === 'GET' && path === '/homepage-sections') {
+    const viewerId = jwks ? await getUser(request) : null
+    const isAdmin = viewerId ? await requireAdmin(viewerId) : false
+    const result = await pool.query(`SELECT h.id, h.slug, h.title, h.section_type, h.sort_order,
+        COALESCE(json_agg(json_build_object('id',m.id,'title',m.title,'type',m.type,'year',m.year,
+          'rating',m.rating::text,'age_rating',m.age_rating,'genre',m.genre,'duration',m.duration,
+          'poster',m.poster_url,'backdrop',m.backdrop_url,'video',m.video_url,'description',m.description))
+          FILTER (WHERE m.id IS NOT NULL AND ($2::boolean OR COALESCE(agecat.minimum_age,0)=0 OR EXISTS (
+            SELECT 1 FROM public.app_user_profiles p WHERE p.user_id=$1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
+          ))), '[]'::json) AS movies
+      FROM public.homepage_sections h LEFT JOIN public.homepage_section_movies hm ON hm.section_id=h.id
+      LEFT JOIN public.movies m ON m.id=hm.movie_id
+      LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
+      WHERE h.is_active=true GROUP BY h.id ORDER BY h.sort_order,h.id`, [viewerId,isAdmin])
+    return json({ sections: result.rows })
   }
 
   if (request.method === 'GET' && path === '/home-feed') {
     const userId = jwks ? await getUser(request) : null
+    const isAdmin = userId ? await requireAdmin(userId) : false
     const result = await pool.query(`WITH profile AS (
         SELECT city, country FROM public.app_user_profiles WHERE user_id=$1
       ), activity AS (
@@ -174,10 +193,10 @@ async function handle(request) {
       LEFT JOIN searched q ON q.movie_id=m.id LEFT JOIN preference p ON p.genre=m.genre
       LEFT JOIN unfinished u ON u.movie_id=m.id
       LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
-      WHERE coalesce(agecat.minimum_age,0)=0 OR EXISTS (
+      WHERE $2::boolean OR coalesce(agecat.minimum_age,0)=0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles ap WHERE ap.user_id=$1
           AND ap.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
-      )`, [userId])
+      )`, [userId,isAdmin])
     const rows = result.rows
     const max = (key) => Math.max(1, ...rows.map((movie) => Number(movie[key]) || 0))
     const maxima = Object.fromEntries(['views_24h','views_7d','views_prev7d','views_all','viewers_all','watch_seconds','nearby_views','saves','searches','genre_affinity','rating','year'].map((key) => [key, max(key)]))
@@ -336,9 +355,10 @@ async function handle(request) {
     const trailer = typeof body?.trailer === 'string' ? body.trailer.trim() : ''
     const castNames = typeof body?.castNames === 'string' ? body.castNames.trim() : ''
     const crewNames = typeof body?.crewNames === 'string' ? body.crewNames.trim() : ''
-    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !video || !validMediaUrl(video) || !validMediaUrl(trailer) || !(await hasMovieCategories(type, genre, ageRating))) {
-      return error('Complete every title field and add a valid http or https playback source.')
-    }
+    const missing = [!title && 'title', (!Number.isInteger(year) || year < 1888 || year > 2200) && 'release year', (!String(body?.rating ?? '').trim() || !Number.isFinite(rating) || rating < 0 || rating > 10) && 'rating', !genre && 'genre', !duration && 'duration', !poster && 'poster', !description && 'description', !video && 'playback source'].filter(Boolean)
+    if (missing.length) return error(`Complete the required fields: ${missing.join(', ')}.`)
+    if (!validMediaUrl(video) || !validMediaUrl(trailer) || (body.backdrop && !validMediaUrl(body.backdrop))) return error('Playback, trailer, and backdrop links must use http or https.')
+    if (!(await hasMovieCategories(type, genre, ageRating))) return error('The selected type, genre, or age rating is no longer available. Refresh the category options and try again.')
     const result = await pool.query(`INSERT INTO public.movies
       (title, type, year, rating, age_rating, genre, duration, poster_url, backdrop_url, video_url, trailer_url, cast_names, crew_names, description)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
@@ -369,7 +389,10 @@ async function handle(request) {
     const trailer = typeof body?.trailer === 'string' ? body.trailer.trim() : ''
     const castNames = typeof body?.castNames === 'string' ? body.castNames.trim() : ''
     const crewNames = typeof body?.crewNames === 'string' ? body.crewNames.trim() : ''
-    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !video || !validMediaUrl(video) || !validMediaUrl(trailer) || !(await hasMovieCategories(type, genre, ageRating))) return error('Complete every title field and add valid http or https media links.')
+    const missing = [!title && 'title', (!Number.isInteger(year) || year < 1888 || year > 2200) && 'release year', (!String(body?.rating ?? '').trim() || !Number.isFinite(rating) || rating < 0 || rating > 10) && 'rating', !genre && 'genre', !duration && 'duration', !poster && 'poster', !description && 'description', !video && 'playback source'].filter(Boolean)
+    if (missing.length) return error(`Complete the required fields: ${missing.join(', ')}.`)
+    if (!validMediaUrl(video) || !validMediaUrl(trailer) || (body.backdrop && !validMediaUrl(body.backdrop))) return error('Playback, trailer, and backdrop links must use http or https.')
+    if (!(await hasMovieCategories(type, genre, ageRating))) return error('The selected type, genre, or age rating is no longer available. Refresh the category options and try again.')
     const prior = await pool.query('SELECT title,type,year,genre,age_rating FROM public.movies WHERE id=$1', [Number(movieMatch[1])])
     if (!prior.rowCount) return error('Movie not found.', 404)
     const result = await pool.query(`UPDATE public.movies SET title=$1,type=$2,year=$3,rating=$4,age_rating=$5,genre=$6,duration=$7,poster_url=$8,backdrop_url=$9,video_url=$10,trailer_url=$11,cast_names=$12,crew_names=$13,description=$14
@@ -590,6 +613,99 @@ async function handle(request) {
       ORDER BY l.created_at DESC LIMIT 500`)
     return json({ logs: result.rows })
   }
+
+  if (path === '/admin/media-assets' && request.method === 'GET') {
+    const result = await pool.query(`SELECT a.*,m.title AS movie_title FROM public.movie_media_assets a
+      JOIN public.movies m ON m.id=a.movie_id ORDER BY a.created_at DESC`)
+    return json({ assets: result.rows })
+  }
+  if (path === '/admin/media-assets' && request.method === 'POST') {
+    const body = await readJson(request)
+    const movieId = Number(body?.movieId)
+    const kind = body?.mediaKind
+    const label = typeof body?.label === 'string' ? body.label.trim() : ''
+    const assetUrl = typeof body?.assetUrl === 'string' ? body.assetUrl.trim() : ''
+    if (!Number.isInteger(movieId) || !['video','audio','subtitle'].includes(kind) || !label || !validMediaUrl(assetUrl) || !assetUrl) return error('Choose a title, asset type, label, and valid asset URL.')
+    const result = await pool.query(`INSERT INTO public.movie_media_assets(movie_id,media_kind,label,language_code,asset_url,mime_type,resolution,is_default,created_by)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`, [movieId,kind,label,body.languageCode || null,assetUrl,body.mimeType || null,body.resolution || null,Boolean(body.isDefault),userId])
+    await recordAdminAction(userId,'media_asset.created','media_asset',result.rows[0].id,null,result.rows[0])
+    return json({ asset: result.rows[0] },201)
+  }
+  if(path==='/admin/transcode-jobs'&&request.method==='GET'){const result=await pool.query(`SELECT j.*,m.title AS movie_title FROM public.video_transcode_jobs j LEFT JOIN public.movies m ON m.id=j.movie_id ORDER BY j.created_at DESC LIMIT 250`);return json({jobs:result.rows})}
+  if(path==='/admin/transcode-jobs'&&request.method==='POST'){const body=await readJson(request);const movieId=body?.movieId?Number(body.movieId):null;const sourceUrl=typeof body?.sourceUrl==='string'?body.sourceUrl.trim():'';if(!sourceUrl||!validMediaUrl(sourceUrl)|| (movieId!==null&&!Number.isInteger(movieId)))return error('Enter a valid source URL and optional movie.');const result=await pool.query(`INSERT INTO public.video_transcode_jobs(movie_id,source_url,provider,status,created_by) VALUES($1,$2,$3,'queued',$4) RETURNING *`,[movieId,sourceUrl,body.provider||null,userId]);await recordAdminAction(userId,'transcode.queued','transcode_job',result.rows[0].id,null,result.rows[0]);return json({job:result.rows[0]},201)}
+  const transcodeMatch=path.match(/^\/admin\/transcode-jobs\/([0-9a-f-]+)$/i)
+  if(transcodeMatch&&request.method==='PUT'){const body=await readJson(request);if(!['queued','processing','ready','failed','cancelled'].includes(body?.status))return error('Choose a valid transcode status.');const result=await pool.query(`UPDATE public.video_transcode_jobs SET status=$1,provider=$2,provider_job_id=$3,manifest_url=$4,renditions=$5::jsonb,error_message=$6,updated_at=now() WHERE id=$7 RETURNING *`,[body.status,body.provider||null,body.providerJobId||null,body.manifestUrl||null,JSON.stringify(Array.isArray(body.renditions)?body.renditions:[]),body.errorMessage||null,transcodeMatch[1]]);return result.rowCount?json({job:result.rows[0]}):error('Transcode job not found.',404)}
+  const mediaAssetMatch = path.match(/^\/admin\/media-assets\/([0-9a-f-]+)$/i)
+  if (mediaAssetMatch && request.method === 'DELETE') {
+    const result = await pool.query('DELETE FROM public.movie_media_assets WHERE id=$1 RETURNING id,movie_id,label', [mediaAssetMatch[1]])
+    if (result.rowCount) await recordAdminAction(userId,'media_asset.deleted','media_asset',mediaAssetMatch[1],result.rows[0],null)
+    return result.rowCount ? json({ deleted: true }) : error('Media asset not found.',404)
+  }
+
+  if (path === '/admin/series' && request.method === 'GET') {
+    const result = await pool.query(`SELECT s.*,m.title AS series_title,
+      COALESCE((SELECT json_agg(e ORDER BY e.season_id,e.sort_order,e.episode_number) FROM public.series_episodes e WHERE e.season_id=s.id),'[]'::json) AS episodes
+      FROM public.series_seasons s JOIN public.movies m ON m.id=s.series_id ORDER BY m.title,s.season_number`)
+    return json({ seasons: result.rows })
+  }
+  if (path === '/admin/series/seasons' && request.method === 'POST') {
+    const body = await readJson(request); const seriesId=Number(body?.seriesId); const seasonNumber=Number(body?.seasonNumber)
+    if (!Number.isInteger(seriesId) || !Number.isInteger(seasonNumber) || seasonNumber<1) return error('Choose a series and enter a valid season number.')
+    const result=await pool.query(`INSERT INTO public.series_seasons(series_id,season_number,title,synopsis,poster_url,sort_order)
+      VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,[seriesId,seasonNumber,body.title||null,body.synopsis||null,body.posterUrl||null,Number(body.sortOrder)||0])
+    await recordAdminAction(userId,'series.season.created','series_season',result.rows[0].id,null,result.rows[0]); return json({ season:result.rows[0] },201)
+  }
+  const seasonMatch=path.match(/^\/admin\/series\/seasons\/(\d+)$/)
+  if (seasonMatch && request.method==='DELETE') { const result=await pool.query('DELETE FROM public.series_seasons WHERE id=$1 RETURNING id,series_id,season_number',[Number(seasonMatch[1])]); if(result.rowCount) await recordAdminAction(userId,'series.season.deleted','series_season',seasonMatch[1],result.rows[0],null); return result.rowCount?json({deleted:true}):error('Season not found.',404) }
+  if (path === '/admin/series/episodes' && request.method === 'POST') {
+    const body=await readJson(request); const seasonId=Number(body?.seasonId); const episodeNumber=Number(body?.episodeNumber); const title=typeof body?.title==='string'?body.title.trim():''
+    if(!Number.isInteger(seasonId)||!Number.isInteger(episodeNumber)||episodeNumber<1||!title) return error('Choose a season and enter an episode number and title.')
+    const videoUrl=body.videoUrl||null; if(videoUrl&&!validMediaUrl(videoUrl)) return error('Episode playback URL must use http or https.')
+    const result=await pool.query(`INSERT INTO public.series_episodes(season_id,episode_number,title,synopsis,duration,poster_url,video_url,release_date,sort_order)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[seasonId,episodeNumber,title,body.synopsis||null,body.duration||null,body.posterUrl||null,videoUrl,body.releaseDate||null,Number(body.sortOrder)||0])
+    await recordAdminAction(userId,'series.episode.created','series_episode',result.rows[0].id,null,result.rows[0]); return json({episode:result.rows[0]},201)
+  }
+  const episodeMatch=path.match(/^\/admin\/series\/episodes\/(\d+)$/)
+  if(episodeMatch&&request.method==='DELETE'){const result=await pool.query('DELETE FROM public.series_episodes WHERE id=$1 RETURNING id,season_id,title',[Number(episodeMatch[1])]);if(result.rowCount)await recordAdminAction(userId,'series.episode.deleted','series_episode',episodeMatch[1],result.rows[0],null);return result.rowCount?json({deleted:true}):error('Episode not found.',404)}
+
+  if (path === '/admin/homepage-sections' && request.method === 'GET') {
+    const result=await pool.query(`SELECT h.*,COALESCE(json_agg(json_build_object('id',m.id,'title',m.title,'sort_order',hm.sort_order)) FILTER(WHERE m.id IS NOT NULL),'[]'::json) AS movies
+      FROM public.homepage_sections h LEFT JOIN public.homepage_section_movies hm ON hm.section_id=h.id LEFT JOIN public.movies m ON m.id=hm.movie_id
+      GROUP BY h.id ORDER BY h.sort_order,h.id`); return json({sections:result.rows})
+  }
+  if (path === '/admin/homepage-sections' && request.method === 'POST') {
+    const body=await readJson(request); const slug=typeof body?.slug==='string'?body.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/g,'-'):''; const title=typeof body?.title==='string'?body.title.trim():''
+    if(!slug||!title||!['hero','carousel'].includes(body?.sectionType))return error('Enter a title, slug, and valid section type.')
+    const result=await pool.query(`INSERT INTO public.homepage_sections(slug,title,section_type,sort_order,is_active) VALUES($1,$2,$3,$4,$5) RETURNING *`,[slug,title,body.sectionType,Number(body.sortOrder)||0,body.isActive!==false]); await recordAdminAction(userId,'homepage.section.created','homepage_section',result.rows[0].id,null,result.rows[0]); return json({section:result.rows[0]},201)
+  }
+  const homeSectionMatch=path.match(/^\/admin\/homepage-sections\/(\d+)$/)
+  if(homeSectionMatch&&request.method==='PUT'){const body=await readJson(request);const result=await pool.query(`UPDATE public.homepage_sections SET title=$1,section_type=$2,sort_order=$3,is_active=$4,updated_at=now() WHERE id=$5 RETURNING *`,[String(body?.title||'').trim(),body?.sectionType,Number(body?.sortOrder)||0,Boolean(body?.isActive),Number(homeSectionMatch[1])]);return result.rowCount?json({section:result.rows[0]}):error('Section not found.',404)}
+  if(homeSectionMatch&&request.method==='DELETE'){const result=await pool.query('DELETE FROM public.homepage_sections WHERE id=$1 RETURNING id,title',[Number(homeSectionMatch[1])]);if(result.rowCount)await recordAdminAction(userId,'homepage.section.deleted','homepage_section',homeSectionMatch[1],result.rows[0],null);return result.rowCount?json({deleted:true}):error('Section not found.',404)}
+  const homeItemsMatch=path.match(/^\/admin\/homepage-sections\/(\d+)\/movies$/)
+  if(homeItemsMatch&&request.method==='POST'){const body=await readJson(request);const movieId=Number(body?.movieId);if(!Number.isInteger(movieId))return error('Choose a title to add.');const result=await pool.query(`INSERT INTO public.homepage_section_movies(section_id,movie_id,sort_order) VALUES($1,$2,$3) ON CONFLICT(section_id,movie_id) DO UPDATE SET sort_order=EXCLUDED.sort_order RETURNING *`,[Number(homeItemsMatch[1]),movieId,Number(body?.sortOrder)||0]);return json({item:result.rows[0]},201)}
+  const homeItemMatch=path.match(/^\/admin\/homepage-sections\/(\d+)\/movies\/(\d+)$/)
+  if(homeItemMatch&&request.method==='DELETE'){await pool.query('DELETE FROM public.homepage_section_movies WHERE section_id=$1 AND movie_id=$2',[Number(homeItemMatch[1]),Number(homeItemMatch[2])]);return json({deleted:true})}
+
+  if(path==='/admin/subscription-plans'&&request.method==='GET'){const result=await pool.query('SELECT * FROM public.subscription_plans ORDER BY id');return json({plans:result.rows})}
+  if(path==='/admin/subscriptions'&&request.method==='GET'){const result=await pool.query(`SELECT s.*,p.name AS plan_name,u.name AS user_name,u.email FROM public.user_subscriptions s JOIN public.subscription_plans p ON p.id=s.plan_id LEFT JOIN neon_auth."user" u ON u.id::text=s.user_id ORDER BY s.created_at DESC LIMIT 500`);return json({subscriptions:result.rows})}
+  if(path==='/admin/subscriptions'&&request.method==='POST'){const body=await readJson(request);const userIdValue=String(body?.userId||'');const planId=Number(body?.planId);if(!userIdValue||!Number.isInteger(planId))return error('Choose a user and subscription plan.');const result=await pool.query(`INSERT INTO public.user_subscriptions(user_id,plan_id,status,provider,ends_at) VALUES($1,$2,'active',$3,$4) RETURNING *`,[userIdValue,planId,body.provider||null,body.endsAt||null]);await recordAdminAction(userId,'subscription.created','user_subscription',result.rows[0].id,null,result.rows[0]);return json({subscription:result.rows[0]},201)}
+  const subscriptionMatch=path.match(/^\/admin\/subscriptions\/(\d+)$/)
+  if(subscriptionMatch&&request.method==='PUT'){const body=await readJson(request);if(!['trialing','active','past_due','cancelled','expired'].includes(body?.status))return error('Choose a valid subscription status.');const result=await pool.query(`UPDATE public.user_subscriptions SET status=$1,ends_at=$2 WHERE id=$3 RETURNING *`,[body.status,body.endsAt||null,Number(subscriptionMatch[1])]);return result.rowCount?json({subscription:result.rows[0]}):error('Subscription not found.',404)}
+  if(path==='/admin/subscription-plans'&&request.method==='POST'){const body=await readJson(request);const name=String(body?.name||'').trim();const billing=body?.billingPeriod;const amount=Number(body?.priceAmount);if(!name||!['free','monthly','yearly','ppv'].includes(billing)||!Number.isFinite(amount)||amount<0)return error('Enter a plan name, billing period, and non-negative price.');const result=await pool.query(`INSERT INTO public.subscription_plans(name,billing_period,price_amount,currency_code,is_active,features) VALUES($1,$2,$3,$4,$5,$6::jsonb) RETURNING *`,[name,billing,amount,String(body.currencyCode||'USD').toUpperCase(),body.isActive!==false,JSON.stringify(Array.isArray(body.features)?body.features:[])]);await recordAdminAction(userId,'subscription.plan.created','subscription_plan',result.rows[0].id,null,result.rows[0]);return json({plan:result.rows[0]},201)}
+  const planMatch=path.match(/^\/admin\/subscription-plans\/(\d+)$/)
+  if(planMatch&&request.method==='PUT'){const body=await readJson(request);const name=String(body?.name||'').trim();const billing=body?.billingPeriod;const amount=Number(body?.priceAmount);if(!name||!['free','monthly','yearly','ppv'].includes(billing)||!Number.isFinite(amount)||amount<0)return error('Enter a valid plan.');const result=await pool.query(`UPDATE public.subscription_plans SET name=$1,billing_period=$2,price_amount=$3,currency_code=$4,is_active=$5,features=$6::jsonb,updated_at=now() WHERE id=$7 RETURNING *`,[name,billing,amount,String(body.currencyCode||'USD').toUpperCase(),Boolean(body.isActive),JSON.stringify(Array.isArray(body.features)?body.features:[]),Number(planMatch[1])]);return result.rowCount?json({plan:result.rows[0]}):error('Plan not found.',404)}
+  if(planMatch&&request.method==='DELETE'){const result=await pool.query('DELETE FROM public.subscription_plans WHERE id=$1 RETURNING id,name',[Number(planMatch[1])]);if(result.rowCount)await recordAdminAction(userId,'subscription.plan.deleted','subscription_plan',planMatch[1],result.rows[0],null);return result.rowCount?json({deleted:true}):error('Plan not found.',404)}
+
+  if(path==='/admin/ad-placements'&&request.method==='GET'){const result=await pool.query('SELECT * FROM public.ad_placements ORDER BY id');return json({placements:result.rows})}
+  if(path==='/admin/ad-placements'&&request.method==='POST'){const body=await readJson(request);const name=String(body?.name||'').trim();if(!name||!['pre_roll','mid_roll','banner'].includes(body?.placement)||!validMediaUrl(body?.tagUrl))return error('Enter a name, valid placement, and http or https ad tag URL.');const result=await pool.query('INSERT INTO public.ad_placements(name,placement,tag_url,is_enabled) VALUES($1,$2,$3,$4) RETURNING *',[name,body.placement,body.tagUrl,Boolean(body.isEnabled)]);await recordAdminAction(userId,'ad.placement.created','ad_placement',result.rows[0].id,null,result.rows[0]);return json({placement:result.rows[0]},201)}
+  const adMatch=path.match(/^\/admin\/ad-placements\/(\d+)$/)
+  if(adMatch&&request.method==='PUT'){const body=await readJson(request);const result=await pool.query('UPDATE public.ad_placements SET is_enabled=$1,updated_at=now() WHERE id=$2 RETURNING *',[Boolean(body?.isEnabled),Number(adMatch[1])]);return result.rowCount?json({placement:result.rows[0]}):error('Ad placement not found.',404)}
+  if(adMatch&&request.method==='DELETE'){const result=await pool.query('DELETE FROM public.ad_placements WHERE id=$1 RETURNING id,name',[Number(adMatch[1])]);if(result.rowCount)await recordAdminAction(userId,'ad.placement.deleted','ad_placement',adMatch[1],result.rows[0],null);return result.rowCount?json({deleted:true}):error('Ad placement not found.',404)}
+
+  if(path==='/admin/role-permissions'&&request.method==='GET'){const result=await pool.query('SELECT role,permission FROM public.app_role_permissions ORDER BY role,permission');return json({permissions:result.rows})}
+  if(path==='/admin/role-permissions'&&request.method==='POST'){const body=await readJson(request);if(!['admin','super_admin','content_editor','moderator'].includes(body?.role)||typeof body?.permission!=='string'||!body.permission.trim())return error('Enter a valid role and permission.');const result=await pool.query('INSERT INTO public.app_role_permissions(role,permission) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING *',[body.role,body.permission.trim()]);if(result.rowCount)await recordAdminAction(userId,'role.permission.created','role_permission',`${body.role}:${body.permission}`,null,result.rows[0]);return json({permission:result.rows[0]||{role:body.role,permission:body.permission.trim()}},201)}
+  const rolePermissionMatch=path.match(/^\/admin\/role-permissions\/([^/]+)\/(.+)$/)
+  if(rolePermissionMatch&&request.method==='DELETE'){const role=decodeURIComponent(rolePermissionMatch[1]);const permission=decodeURIComponent(rolePermissionMatch[2]);const result=await pool.query('DELETE FROM public.app_role_permissions WHERE role=$1 AND permission=$2 RETURNING *',[role,permission]);if(result.rowCount)await recordAdminAction(userId,'role.permission.deleted','role_permission',`${role}:${permission}`,result.rows[0],null);return json({deleted:Boolean(result.rowCount)})}
 
   return error('Not found.', 404)
 }
