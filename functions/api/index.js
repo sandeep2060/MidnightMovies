@@ -87,13 +87,13 @@ function validMediaUrl(value) {
   try { return ['http:', 'https:'].includes(new URL(value).protocol) } catch { return false }
 }
 
-async function hasMovieCategories(type, genre, ageRating) {
+async function resolveMovieCategories(type, genre, ageRating) {
   const result = await pool.query(`SELECT
-      EXISTS (SELECT 1 FROM public.movie_categories WHERE name=$1 AND kind='type') AS type_ok,
-      EXISTS (SELECT 1 FROM public.movie_categories WHERE name=$2 AND kind='genre') AS genre_ok,
-      EXISTS (SELECT 1 FROM public.movie_categories WHERE name=$3 AND kind='age' AND minimum_age IS NOT NULL) AS age_ok`,
-  [type, genre, ageRating])
-  return result.rows[0].type_ok && result.rows[0].genre_ok && result.rows[0].age_ok
+      (SELECT name FROM public.movie_categories WHERE kind='type' AND lower(trim(name))=lower(trim($1)) LIMIT 1) AS type_name,
+      (SELECT name FROM public.movie_categories WHERE kind='genre' AND lower(trim(name))=lower(trim($2)) LIMIT 1) AS genre_name,
+      (SELECT name FROM public.movie_categories WHERE kind='age' AND minimum_age IS NOT NULL AND lower(trim(name))=lower(trim($3)) LIMIT 1) AS age_name`,
+  [String(type ?? ''), String(genre ?? ''), String(ageRating ?? '')])
+  return result.rows[0]
 }
 
 async function approximateLocation(request) {
@@ -344,11 +344,11 @@ async function handle(request) {
   if (request.method === 'POST' && path === '/admin/movies') {
     const body = await readJson(request)
     const title = typeof body?.title === 'string' ? body.title.trim() : ''
-    const type = body?.type
+    let type = body?.type
     const year = Number(body?.year)
     const rating = Number(body?.rating)
-    const ageRating = body?.ageRating
-    const genre = typeof body?.genre === 'string' ? body.genre.trim() : ''
+    let ageRating = body?.ageRating
+    let genre = typeof body?.genre === 'string' ? body.genre.trim() : ''
     const duration = typeof body?.duration === 'string' ? body.duration.trim() : ''
     const poster = typeof body?.poster === 'string' ? body.poster.trim() : ''
     const description = typeof body?.description === 'string' ? body.description.trim() : ''
@@ -359,7 +359,10 @@ async function handle(request) {
     const missing = [!title && 'title', (!Number.isInteger(year) || year < 1888 || year > 2200) && 'release year', (!String(body?.rating ?? '').trim() || !Number.isFinite(rating) || rating < 0 || rating > 10) && 'rating', !genre && 'genre', !duration && 'duration', !poster && 'poster', !description && 'description', !video && 'playback source'].filter(Boolean)
     if (missing.length) return error(`Complete the required fields: ${missing.join(', ')}.`)
     if (!validMediaUrl(video) || !validMediaUrl(trailer) || (body.backdrop && !validMediaUrl(body.backdrop))) return error('Playback, trailer, and backdrop links must use http or https.')
-    if (!(await hasMovieCategories(type, genre, ageRating))) return error('The selected type, genre, or age rating is no longer available. Refresh the category options and try again.')
+    const categoryValues = await resolveMovieCategories(type, genre, ageRating)
+    const missingCategories = [!categoryValues.type_name && 'type', !categoryValues.genre_name && 'genre', !categoryValues.age_name && 'age rating'].filter(Boolean)
+    if (missingCategories.length) return error(`Neon could not match the selected ${missingCategories.join(', ')}. Received type “${String(type ?? '')}”, genre “${genre}”, age rating “${String(ageRating ?? '')}”. Refresh the options and retry.`)
+    type = categoryValues.type_name; genre = categoryValues.genre_name; ageRating = categoryValues.age_name
     const result = await pool.query(`INSERT INTO public.movies
       (title, type, year, rating, age_rating, genre, duration, poster_url, backdrop_url, video_url, trailer_url, cast_names, crew_names, description)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
@@ -378,11 +381,11 @@ async function handle(request) {
   if (request.method === 'PUT' && movieMatch) {
     const body = await readJson(request)
     const title = typeof body?.title === 'string' ? body.title.trim() : ''
-    const type = body?.type
+    let type = body?.type
     const year = Number(body?.year)
     const rating = Number(body?.rating)
-    const ageRating = body?.ageRating
-    const genre = typeof body?.genre === 'string' ? body.genre.trim() : ''
+    let ageRating = body?.ageRating
+    let genre = typeof body?.genre === 'string' ? body.genre.trim() : ''
     const duration = typeof body?.duration === 'string' ? body.duration.trim() : ''
     const poster = typeof body?.poster === 'string' ? body.poster.trim() : ''
     const description = typeof body?.description === 'string' ? body.description.trim() : ''
@@ -393,7 +396,10 @@ async function handle(request) {
     const missing = [!title && 'title', (!Number.isInteger(year) || year < 1888 || year > 2200) && 'release year', (!String(body?.rating ?? '').trim() || !Number.isFinite(rating) || rating < 0 || rating > 10) && 'rating', !genre && 'genre', !duration && 'duration', !poster && 'poster', !description && 'description', !video && 'playback source'].filter(Boolean)
     if (missing.length) return error(`Complete the required fields: ${missing.join(', ')}.`)
     if (!validMediaUrl(video) || !validMediaUrl(trailer) || (body.backdrop && !validMediaUrl(body.backdrop))) return error('Playback, trailer, and backdrop links must use http or https.')
-    if (!(await hasMovieCategories(type, genre, ageRating))) return error('The selected type, genre, or age rating is no longer available. Refresh the category options and try again.')
+    const categoryValues = await resolveMovieCategories(type, genre, ageRating)
+    const missingCategories = [!categoryValues.type_name && 'type', !categoryValues.genre_name && 'genre', !categoryValues.age_name && 'age rating'].filter(Boolean)
+    if (missingCategories.length) return error(`Neon could not match the selected ${missingCategories.join(', ')}. Received type “${String(type ?? '')}”, genre “${genre}”, age rating “${String(ageRating ?? '')}”. Refresh the options and retry.`)
+    type = categoryValues.type_name; genre = categoryValues.genre_name; ageRating = categoryValues.age_name
     const prior = await pool.query('SELECT title,type,year,genre,age_rating FROM public.movies WHERE id=$1', [Number(movieMatch[1])])
     if (!prior.rowCount) return error('Movie not found.', 404)
     const result = await pool.query(`UPDATE public.movies SET title=$1,type=$2,year=$3,rating=$4,age_rating=$5,genre=$6,duration=$7,poster_url=$8,backdrop_url=$9,video_url=$10,trailer_url=$11,cast_names=$12,crew_names=$13,description=$14
