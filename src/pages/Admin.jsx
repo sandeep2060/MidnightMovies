@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Activity, Ban, Clock3, Film, ListVideo, Plus, RefreshCw, Search, ShieldAlert, Tags, Trash2, Unlock, Users, X, Upload, ArrowUpDown } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, ArrowUpDown, Ban, Bell, ChevronDown, Clock3, Command, ExternalLink, Film, ListVideo, Moon, Plus, RefreshCw, Search, ShieldAlert, Sun, Tags, Trash2, Unlock, Upload, Users, UserRound, X } from 'lucide-react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { apiRequest } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
@@ -8,6 +8,33 @@ import UploadDropzone from '../components/UploadDropzone'
 
 const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', video: '', trailer: '', castNames: '', crewNames: '', description: '' }
 const matchingCategory = (value, categories) => categories.find((category) => category.toLowerCase() === String(value || '').trim().toLowerCase()) || ''
+const adminNavGroups = [
+  { key: 'main', label: 'Main', items: [{ key: 'overview', label: 'Dashboard', to: '/admin', icon: Activity }] },
+  { key: 'content', label: 'Content', items: [
+    { key: 'content', label: 'Movies & series', to: '/admin/content', icon: Film },
+    { key: 'series', label: 'Seasons & episodes', to: '/admin/series', icon: ListVideo },
+    { key: 'media', label: 'Media library', to: '/admin/media', icon: Upload },
+    { key: 'transcoding', label: 'Transcoding', to: '/admin/transcoding', icon: RefreshCw },
+  ] },
+  { key: 'website', label: 'Website management', items: [{ key: 'homepage', label: 'Homepage builder', to: '/admin/homepage', icon: Activity }] },
+  { key: 'users', label: 'Users', items: [
+    { key: 'users', label: 'User accounts', to: '/admin/users', icon: Users },
+    { key: 'sessions', label: 'Watch sessions', to: '/admin/sessions', icon: Clock3 },
+  ] },
+  { key: 'analytics', label: 'Analytics', items: [
+    { key: 'analytics', label: 'Overview', to: '/admin/analytics', icon: Activity },
+    { key: 'search-insights', label: 'Search insights', to: '/admin/search-insights', icon: Search },
+  ] },
+  { key: 'monetization', label: 'Monetization', items: [
+    { key: 'plans', label: 'Plans', to: '/admin/plans', icon: Tags },
+    { key: 'subscriptions', label: 'Subscriptions', to: '/admin/subscriptions', icon: Users },
+    { key: 'ads', label: 'Ad placements', to: '/admin/ads', icon: ListVideo },
+  ] },
+  { key: 'system', label: 'System', items: [
+    { key: 'roles', label: 'Roles & permissions', to: '/admin/roles', icon: ShieldAlert },
+    { key: 'audit', label: 'Audit log', to: '/admin/audit', icon: Clock3 },
+  ] },
+]
 const minutes = (seconds) => `${Math.floor(Number(seconds || 0) / 60).toLocaleString()} min`
 const watchTime = (seconds) => {
   const total = Math.max(0, Number(seconds || 0))
@@ -31,7 +58,8 @@ export default function Admin() {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const activeSection = pathname.split('/')[2] || 'overview'
-  const pageTitle = ({ overview: 'Overview', content: 'Content', media: 'Media assets', transcoding: 'Transcode jobs', series: 'Series manager', homepage: 'Homepage curation', plans: 'Subscription plans', subscriptions: 'User subscriptions', ads: 'Ad placements', roles: 'Role permissions', users: 'Users', analytics: 'Analytics', 'search-insights': 'Search insights', sessions: 'Viewer sessions', audit: 'Audit log' })[activeSection] || 'Overview'
+  const activeGroup = adminNavGroups.find((group) => group.items.some((item) => item.key === activeSection))?.key || 'main'
+  const pageTitle = ({ overview: 'Overview', content: 'Movies & series', media: 'Media library', transcoding: 'Transcode jobs', series: 'Series manager', homepage: 'Homepage builder', plans: 'Subscription plans', subscriptions: 'User subscriptions', ads: 'Ad placements', roles: 'Role permissions', users: 'Users', analytics: 'Analytics', 'search-insights': 'Search insights', sessions: 'Viewer sessions', audit: 'Audit log' })[activeSection] || 'Overview'
   const [analytics, setAnalytics] = useState(null)
   const [users, setUsers] = useState([])
   const [sessions, setSessions] = useState([])
@@ -46,6 +74,22 @@ export default function Admin() {
   const [catalogSort, setCatalogSort] = useState('title')
   const [selectedMovies, setSelectedMovies] = useState([])
   const [globalSearch, setGlobalSearch] = useState('')
+  const [commandOpen, setCommandOpen] = useState(false)
+  const [commandQuery, setCommandQuery] = useState('')
+  const [quickAddOpen, setQuickAddOpen] = useState(false)
+  const [activityOpen, setActivityOpen] = useState(false)
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [theme, setTheme] = useState(() => {
+    try { return localStorage.getItem('midnightmovies-admin-theme') === 'light' ? 'light' : 'dark' } catch { return 'dark' }
+  })
+  const [collapsedGroups, setCollapsedGroups] = useState(() => {
+    const defaults = adminNavGroups.map((group) => group.key).filter((key) => key !== activeGroup)
+    try {
+      const stored = JSON.parse(localStorage.getItem('midnightmovies-admin-collapsed-groups') || 'null')
+      return Array.isArray(stored) ? stored.filter((key) => key !== activeGroup) : defaults
+    } catch { return defaults }
+  })
+  const commandInputRef = useRef(null)
   const [period, setPeriod] = useState('30d')
   const [movie, setMovie] = useState(blankMovie)
   const [editingId, setEditingId] = useState(null)
@@ -59,6 +103,32 @@ export default function Admin() {
   const [loadingData, setLoadingData] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  useEffect(() => {
+    try { localStorage.setItem('midnightmovies-admin-theme', theme) } catch {}
+  }, [theme])
+  useEffect(() => {
+    try { localStorage.setItem('midnightmovies-admin-collapsed-groups', JSON.stringify(collapsedGroups)) } catch {}
+  }, [collapsedGroups])
+  useEffect(() => {
+    setCollapsedGroups((current) => current.filter((key) => key !== activeGroup))
+  }, [activeGroup])
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setCommandQuery(globalSearch)
+        setCommandOpen(true)
+        setQuickAddOpen(false); setActivityOpen(false); setProfileOpen(false)
+      } else if (event.key === 'Escape') {
+        setCommandOpen(false); setQuickAddOpen(false); setActivityOpen(false); setProfileOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [globalSearch])
+  useEffect(() => {
+    if (commandOpen) commandInputRef.current?.focus()
+  }, [commandOpen])
 
   const load = useCallback(async () => {
     setLoadingData(true)
@@ -173,6 +243,27 @@ export default function Admin() {
     .sort((a, b) => catalogSort === 'year' ? Number(b.year) - Number(a.year) : catalogSort === 'rating' ? Number(b.rating) - Number(a.rating) : a.title.localeCompare(b.title)),
   [catalog, catalogFilter, catalogSort, catalogType])
 
+  const commandResults = useMemo(() => {
+    const query = commandQuery.trim().toLocaleLowerCase()
+    const pages = adminNavGroups.flatMap((group) => group.items.map((item) => ({ ...item, kind: 'page', groupLabel: group.label })))
+      .filter((item) => !query || `${item.label} ${item.groupLabel}`.toLocaleLowerCase().includes(query))
+      .slice(0, 8)
+    const titles = catalog.filter((item) => !query || `${item.id} ${item.title} ${item.genre} ${item.year}`.toLocaleLowerCase().includes(query))
+      .slice(0, 6).map((item) => ({ kind: 'title', id: item.id, label: item.title, detail: `#${item.id} · ${item.type} · ${item.year}` }))
+    return [...pages, ...titles]
+  }, [catalog, commandQuery])
+
+  function chooseCommandResult(result) {
+    setCommandOpen(false)
+    if (result.kind === 'title') {
+      setGlobalSearch(result.label)
+      setCatalogFilter(result.label)
+      navigate('/admin/content')
+      return
+    }
+    navigate(result.to)
+  }
+
   async function saveCategory(event) {
     event.preventDefault()
     try { await apiRequest('/admin/categories', { method: 'POST', body: { name: categoryName, kind: categoryKind, minimumAge: Number(categoryMinimumAge) } }); setCategoryName(''); setNotice('Category created.'); await load() }
@@ -198,10 +289,57 @@ export default function Admin() {
 
   const summary = analytics?.summary ?? { movies: 0, series: 0, registered_users: 0, viewers: 0, views: 0, active_sessions: 0, active_seconds: 0 }
   const shownUsers = users.filter((person) => `${person.name} ${person.email} ${person.phone_number} ${person.location}`.toLowerCase().includes(userFilter.toLowerCase()))
-  return <div className="admin-workspace"><aside className="admin-sidebar"><Link className="admin-sidebar-brand" to="/"><span className="brand-mark"><Film size={17}/></span><span>midnight<span className="brand-accent">movies</span></span></Link><span className="admin-nav-label">CONTROL CENTER</span><nav aria-label="Admin navigation">
-      <NavLink end to="/admin"><Activity size={16}/> Overview</NavLink><NavLink to="/admin/content"><Film size={16}/> Content</NavLink><NavLink to="/admin/media"><ListVideo size={16}/> Media assets</NavLink><NavLink to="/admin/transcoding"><RefreshCw size={16}/> Transcoding</NavLink><NavLink to="/admin/series"><Film size={16}/> Series</NavLink><NavLink to="/admin/homepage"><Activity size={16}/> Homepage</NavLink><NavLink to="/admin/plans"><Users size={16}/> Plans</NavLink><NavLink to="/admin/subscriptions"><Users size={16}/> Subscriptions</NavLink><NavLink to="/admin/ads"><Tags size={16}/> Ads</NavLink><NavLink to="/admin/roles"><ShieldAlert size={16}/> Roles</NavLink><NavLink to="/admin/users"><Users size={16}/> Users</NavLink><NavLink to="/admin/analytics"><Clock3 size={16}/> Analytics</NavLink><NavLink to="/admin/search-insights"><Search size={16}/> Search insights</NavLink><NavLink to="/admin/sessions"><Clock3 size={16}/> Viewer sessions</NavLink><NavLink to="/admin/audit"><ShieldAlert size={16}/> Audit log</NavLink>
-    </nav><div className="admin-sidebar-bottom"><span className="admin-live-dot"/> Live database data</div></aside><main className="admin-main">
-    <div className="admin-topline"><div><span className="admin-breadcrumb">CONTROL CENTER /</span> {pageTitle}</div><div className="admin-top-actions"><label className="admin-global-search"><Search size={14}/><input aria-label="Search admin catalog" value={globalSearch} onChange={(event) => { setGlobalSearch(event.target.value); setCatalogFilter(event.target.value) }} onKeyDown={(event) => { if (event.key === 'Enter') navigate('/admin/content') }} placeholder="Find title or ID"/></label><button className="button button-primary admin-quick-upload" onClick={() => { navigate('/admin/content'); setTimeout(() => document.querySelector('.publish-panel')?.scrollIntoView({ behavior: 'smooth' }), 100) }}><Upload size={14}/> Upload</button><span>{user.name || user.email}</span><button className="button button-ghost admin-refresh" onClick={load} disabled={loadingData}><RefreshCw size={15} className={loadingData ? 'spin' : ''}/> Refresh</button></div></div>
+  return <div className="admin-workspace" data-theme={theme}>
+    <aside className="admin-sidebar">
+      <Link className="admin-sidebar-brand" to="/"><span className="brand-mark"><Film size={17}/></span><span>midnight<span className="brand-accent">movies</span></span></Link>
+      <span className="admin-nav-label">CONTROL CENTER</span>
+      <nav aria-label="Admin navigation">
+        {adminNavGroups.map((group) => {
+          const collapsed = collapsedGroups.includes(group.key)
+          return <section className="admin-nav-group" key={group.key}>
+            <button type="button" className="admin-nav-group-toggle" aria-expanded={!collapsed} onClick={() => setCollapsedGroups((current) => collapsed ? current.filter((key) => key !== group.key) : [...current, group.key])}>
+              <span>{group.label}</span><ChevronDown size={13} className={collapsed ? 'collapsed' : ''}/>
+            </button>
+            {!collapsed && <div className="admin-nav-group-items">{group.items.map((item) => {
+              const Icon = item.icon
+              return <NavLink key={item.key} end={item.key === 'overview'} to={item.to}><Icon size={15}/>{item.label}</NavLink>
+            })}</div>}
+          </section>
+        })}
+      </nav>
+      <div className="admin-sidebar-bottom"><span className="admin-live-dot"/> Neon CMS</div>
+    </aside>
+    <main className="admin-main">
+      <div className="admin-topline">
+        <div><span className="admin-breadcrumb">CONTROL CENTER /</span> {pageTitle}</div>
+        <div className="admin-top-actions">
+          <label className="admin-global-search"><Search size={14}/><input aria-label="Search admin catalog" value={globalSearch} onChange={(event) => { setGlobalSearch(event.target.value); setCatalogFilter(event.target.value) }} onKeyDown={(event) => { if (event.key === 'Enter') navigate('/admin/content') }} placeholder="Find title or ID"/><kbd>Ctrl K</kbd></label>
+          <div className="admin-menu-wrap">
+            <button type="button" className="button button-primary admin-quick-upload" aria-expanded={quickAddOpen} onClick={() => { setQuickAddOpen((open) => !open); setActivityOpen(false); setProfileOpen(false) }}><Plus size={14}/> Quick add</button>
+            {quickAddOpen && <div className="admin-popover admin-quick-menu"><strong>Quick add</strong>
+              <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/content'); window.setTimeout(() => document.querySelector('.publish-panel')?.scrollIntoView({ behavior: 'smooth' }), 100) }}><Film size={14}/> Movie or series</button>
+              <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/series') }}><ListVideo size={14}/> Season or episode</button>
+              <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/media') }}><Upload size={14}/> Media asset</button>
+              <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/homepage') }}><Activity size={14}/> Homepage row</button>
+              <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/plans') }}><Tags size={14}/> Subscription plan</button>
+            </div>}
+          </div>
+          {busy && videoFile && <span className="admin-upload-status" role="status">Video upload · {uploadProgress}%</span>}
+          <div className="admin-menu-wrap">
+            <button type="button" className="admin-icon-action" aria-label="Recent admin activity" aria-expanded={activityOpen} onClick={() => { setActivityOpen((open) => !open); setQuickAddOpen(false); setProfileOpen(false) }}><Bell size={16}/>{auditLogs.length > 0 && <i/>}</button>
+            {activityOpen && <div className="admin-popover admin-activity-menu"><div className="admin-popover-heading"><strong>Recent admin activity</strong><NavLink to="/admin/audit" onClick={() => setActivityOpen(false)}>View log</NavLink></div>
+              {auditLogs.slice(0, 8).map((entry) => <article className="admin-activity-item" key={entry.id}><b>{entry.action.replaceAll('.', ' ')}</b><span>{entry.target_type}{entry.target_id ? ` · ${entry.target_id}` : ''}</span><small>{entry.actor_name || entry.actor_email || 'Administrator'} · {dateTime(entry.created_at)}</small></article>)}
+              {!auditLogs.length && <p className="admin-popover-empty">No admin activity has been recorded yet.</p>}
+            </div>}
+          </div>
+          <button type="button" className="admin-icon-action" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? <Sun size={16}/> : <Moon size={16}/>}</button>
+          <div className="admin-menu-wrap">
+            <button type="button" className="admin-profile-trigger" aria-expanded={profileOpen} onClick={() => { setProfileOpen((open) => !open); setQuickAddOpen(false); setActivityOpen(false) }}><span className="admin-profile-avatar"><UserRound size={15}/></span><span>{user.name || user.email}</span><ChevronDown size={13}/></button>
+            {profileOpen && <div className="admin-popover admin-profile-menu"><strong>{user.name || 'Administrator'}</strong><small>{user.email}</small><span className="admin-profile-role">{role}</span><Link to="/" onClick={() => setProfileOpen(false)}><ExternalLink size={14}/> Open public site</Link><Link to="/admin/audit" onClick={() => setProfileOpen(false)}><Clock3 size={14}/> Admin activity</Link></div>}
+          </div>
+          <button className="button button-ghost admin-refresh" onClick={load} disabled={loadingData}><RefreshCw size={15} className={loadingData ? 'spin' : ''}/> Refresh</button>
+        </div>
+      </div>
     <div className="admin-heading"><div><span className="muted-kicker">MIDNIGHT MOVIES / CONTROL ROOM</span><h1>{pageTitle}<span className="red-period">.</span></h1><p>Welcome, {user.name || user.email}. Review {pageTitle.toLowerCase()} information.</p></div></div>
     {error && <div className="admin-alert error">{error}</div>}{notice && <div className="admin-alert success">{notice}<button aria-label="Dismiss message" onClick={() => setNotice('')}><X size={14}/></button></div>}
     {activeSection === 'overview' && (    <section className="admin-stats" id="admin-overview">
@@ -273,5 +411,15 @@ export default function Admin() {
     {activeSection === 'audit' && (    <section className="admin-panel" id="admin-audit"><div className="panel-heading"><div><span className="muted-kicker">ADMIN CHANGE HISTORY</span><h2>Audit log</h2><p>Recent content, category, and user status changes performed by admins.</p></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('admin-audit.csv', auditLogs)}>Export CSV</button><span className="panel-badge">{auditLogs.length} records</span></div></div><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Record</th><th>Previous state</th><th>New state</th></tr></thead><tbody>{auditLogs.map((entry) => <tr key={entry.id}><td>{dateTime(entry.created_at)}</td><td>{entry.actor_name || entry.actor_email || entry.actor_user_id}</td><td>{entry.action}</td><td>{entry.target_type} {entry.target_id}</td><td>{entry.previous_state ? JSON.stringify(entry.previous_state) : '—'}</td><td>{entry.new_state ? JSON.stringify(entry.new_state) : '—'}</td></tr>)}{!auditLogs.length && <tr><td colSpan="6">No recorded admin changes yet.</td></tr>}</tbody></table></div></section>)}
     {['media', 'transcoding', 'series', 'homepage', 'plans', 'subscriptions', 'ads', 'roles'].includes(activeSection) && <AdminCmsSection section={activeSection} catalog={catalog}/>}
     <p className="analytics-note">Viewing sessions track active title page time. Embedded video providers may not expose detailed playback time.</p>
-  </main></div>
+  </main>
+    {commandOpen && <div className="admin-command-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCommandOpen(false) }}>
+      <section className="admin-command-dialog" role="dialog" aria-modal="true" aria-label="Admin command search">
+        <div className="admin-command-search"><Command size={17}/><input ref={commandInputRef} value={commandQuery} onChange={(event) => setCommandQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && commandResults[0]) chooseCommandResult(commandResults[0]) }} placeholder="Search pages, titles, or IDs…"/><kbd>ESC</kbd></div>
+        <div className="admin-command-results">{commandResults.map((result) => {
+          const Icon = result.icon || Film
+          return <button type="button" key={result.kind === 'page' ? result.to : `title-${result.id}`} onClick={() => chooseCommandResult(result)}><Icon size={15}/><span>{result.label}<small>{result.kind === 'page' ? result.groupLabel : result.detail}</small></span><kbd>↵</kbd></button>
+        })}{!commandResults.length && <p className="admin-popover-empty">No matching pages or titles.</p>}</div>
+      </section>
+    </div>}
+  </div>
 }
