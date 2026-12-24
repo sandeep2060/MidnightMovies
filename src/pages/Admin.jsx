@@ -7,6 +7,7 @@ import AdminCmsSection from './AdminCmsSection'
 import UploadDropzone from '../components/UploadDropzone'
 
 const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', video: '', trailer: '', castNames: '', crewNames: '', description: '' }
+const matchingCategory = (value, categories) => categories.find((category) => category.toLowerCase() === String(value || '').trim().toLowerCase()) || ''
 const minutes = (seconds) => `${Math.floor(Number(seconds || 0) / 60).toLocaleString()} min`
 const watchTime = (seconds) => {
   const total = Math.max(0, Number(seconds || 0))
@@ -74,6 +75,15 @@ export default function Admin() {
       setSearchInsights(nextSearchInsights.searches)
       setAuditLogs(nextAudit.logs)
       setCategories(nextCategories.categories)
+      const types = nextCategories.categories.filter((category) => category.kind === 'type').map((category) => category.name)
+      const genres = nextCategories.categories.filter((category) => category.kind === 'genre').map((category) => category.name)
+      const ageRatings = nextCategories.categories.filter((category) => category.kind === 'age').map((category) => category.name)
+      setMovie((current) => ({
+        ...current,
+        type: matchingCategory(current.type, types) || types[0] || '',
+        genre: current.genre ? matchingCategory(current.genre, genres) || genres[0] || '' : '',
+        ageRating: matchingCategory(current.ageRating, ageRatings) || ageRatings[0] || '',
+      }))
       setCatalog(nextMovies.movies)
     } catch (cause) { setError(cause.message || 'Could not load admin data.') }
     finally { setLoadingData(false) }
