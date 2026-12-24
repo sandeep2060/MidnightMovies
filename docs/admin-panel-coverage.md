@@ -7,8 +7,10 @@ This audit maps the supplied OTT CMS requirements to the existing application. T
 - Added role-based admin access checks in the API. Admin and super admin retain full access; content editors and moderators are restricted by explicit permission grants.
 - Added role assignment to the user directory, audit events for role changes, and protection against changing your own role or demoting the last full administrator.
 - Added additive migration `db/011_admin_rbac.sql`; existing viewer/admin rows remain valid.
+- Added content lifecycle fields for draft, published, scheduled, and archived titles. Public catalog, homepage, recommendations, watchlist, and watch-session access now filter out drafts and archives.
+- Draft saves can omit release metadata and playback assets; scheduled and published titles still require complete, validated details.
 - Filtered the admin navigation, command search, quick-add actions, catalog controls, and dashboard requests by the signed-in user's permissions.
-- Content editors can read and update existing catalog entries and manage media. Creating/publishing new titles, editing global taxonomy, catalog deletion, user role changes, and monetization require full admin access unless a full admin explicitly grants that permission.
+- Content editors can create and edit drafts, update existing catalog entries, and manage media. Publishing, scheduling, archiving, editing global taxonomy, catalog deletion, user role changes, and monetization require full admin access unless a full admin explicitly grants that permission.
 - Expanded the earlier shell update with grouped navigation, keyboard search, quick add, audit-backed activity, upload progress, profile controls, and a persistent per-admin theme.
 
 ## Requirements coverage
@@ -16,8 +18,8 @@ This audit maps the supplied OTT CMS requirements to the existing application. T
 | Requirement area | Current implementation | Remaining work |
 | --- | --- | --- |
 | Admin shell | Grouped collapsible navigation, utility bar, Ctrl/Cmd+K search, quick add, activity from real audit rows, current upload progress, profile menu, dark/light preference, responsive styling. | Notification inbox, mobile-specific navigation review, richer keyboard navigation, skeletons and route-level empty/error states. |
-| Dashboard | Real counts for movies, series, registered users, viewers, preview opens, active sessions, and viewing time; period filter and daily activity chart. | Comparison periods and other KPIs require source data. Revenue, bandwidth, completion, retention, devices, geography, and traffic source must not be shown until tracked or connected. |
-| Catalog | Neon-backed movie/series list, title search, type filter, sorting, CSV export, editing, deletion for permitted admins, poster/video previews and multipart upload. | Grid view, pagination, publish/draft/schedule/archive lifecycle, approval workflow, duplicate-as-draft, and multi-step editor. |
+| Dashboard | Real counts for movies, series, published/draft/scheduled/archived titles, registered users, viewers, preview opens, active sessions, and viewing time; period filter and daily activity chart. | Comparison periods and other KPIs require source data. Revenue, bandwidth, completion, retention, devices, geography, and traffic source must not be shown until tracked or connected. |
+| Catalog | Neon-backed movie/series list, title search, type filter, sorting, CSV export, editing, deletion for permitted admins, poster/video previews and multipart upload. Titles support draft, published, scheduled, and archived states. | Grid view, pagination, approval workflow, duplicate-as-draft, autosave/recovery, and multi-step editor. |
 | Metadata and artwork | Title, type, year, rating, age rating, genre, duration, poster, backdrop, playback/trailer URL, cast, crew, and synopsis are persisted. Poster and video upload dropzones are available. | Original title, alternate titles, slug, country/language, rights, SEO, external IDs, gallery assets, cropping/compression, and reviewed metadata import. |
 | RBAC and users | Backend permission checks, explicit role grants, role assignment, user directory, block/unblock, and session visibility. | MFA and IP logging for each action; moderators do not yet have a comment-review workflow because the app has no comments feature. |
 | Series | Series, seasons, and episodes are stored with numbering, ordering, descriptions, artwork, playback URLs, and release date. | Full edit/reorder/delete workflows, missing episode detection, batch upload, and episode navigation in the public player. |
@@ -29,14 +31,13 @@ This audit maps the supplied OTT CMS requirements to the existing application. T
 
 ## Migration and deployment
 
-`db/011_admin_rbac.sql` was applied and verified on the temporary Neon branch `admin-rbac-review`. The original local Neon pointer is restored to `production`; production data has not been changed. Apply the same migration to production before deploying the updated API, because the API now reads the new role grants and accepts the added staff roles. Deploy the API and frontend together.
+`db/011_admin_rbac.sql` was applied to production after validation on the temporary Neon branch `admin-rbac-review`; the updated API was deployed and the frontend commit was pushed. `db/012_content_lifecycle.sql` was validated on the same review branch, then applied to production while preserving all existing titles as published. The lifecycle-aware API is deployed; the matching UI change is included in this rollout.
 
 ## Recommended sequence
 
-1. Apply and verify the RBAC migration on a non-production Neon branch, then deploy the API and admin UI.
-2. Add content lifecycle fields and an approval/editor workflow so editors can save drafts without publishing directly.
-3. Complete season/episode editing and public series playback navigation.
-4. Select a licensed transcoding provider and implement persistent uploads plus background job callbacks.
-5. Add analytics only as the corresponding events or provider reports become available.
+1. Add an approval/editor workflow so editors can submit drafts for review without publishing directly.
+2. Complete season/episode editing and public series playback navigation.
+3. Select a licensed transcoding provider and implement persistent uploads plus background job callbacks.
+4. Add analytics only as the corresponding events or provider reports become available.
 
 The supplied specification ends partway through the list of adaptive streaming resolutions. This audit covers the complete visible requirements and leaves unprovided text unspecified.

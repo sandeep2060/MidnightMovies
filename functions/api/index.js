@@ -79,7 +79,7 @@ function adminPermissionFor(path, method) {
   if (/^\/admin\/movies(\/|$)/.test(path)) {
     if (method === 'GET') return 'catalog.read'
     if (method === 'DELETE') return 'catalog.delete'
-    if (method === 'POST') return 'catalog.publish'
+    if (method === 'POST') return 'catalog.write'
     return 'catalog.write'
   }
   if (/^\/admin\/series(\/|$)/.test(path)) {
@@ -125,12 +125,73 @@ async function readJson(request) {
 function movieFields() {
   return `id, title, type, year, rating::text AS rating, age_rating, genre, duration,
     poster_url AS poster, backdrop_url AS backdrop, video_url AS video, trailer_url AS trailer,
-    cast_names, crew_names, description`
+    cast_names, crew_names, description, content_status, scheduled_for, published_at, archived_at, updated_at`
 }
+
+const publicTitlePredicate = `(m.content_status = 'published' OR (m.content_status = 'scheduled' AND m.scheduled_for <= now()))`
 
 function validMediaUrl(value) {
   if (!value) return true
   try { return ['http:', 'https:'].includes(new URL(value).protocol) } catch { return false }
+}
+
+async function prepareMovieInput(body, defaultStatus = 'published') {
+  const contentStatus = body?.contentStatus ?? defaultStatus
+  if (!['draft', 'published', 'scheduled', 'archived'].includes(contentStatus)) return { error: 'Choose a valid content status.' }
+  const title = typeof body?.title === 'string' ? body.title.trim() : ''
+  const rawType = typeof body?.type === 'string' ? body.type.trim() : ''
+  const rawYear = String(body?.year ?? '').trim()
+  const year = rawYear ? Number(rawYear) : null
+  const rawRating = String(body?.rating ?? '').trim()
+  const rating = rawRating ? Number(rawRating) : null
+  const rawAgeRating = typeof body?.ageRating === 'string' ? body.ageRating.trim() : ''
+  const rawGenre = typeof body?.genre === 'string' ? body.genre.trim() : ''
+  const duration = typeof body?.duration === 'string' ? body.duration.trim() : ''
+  const poster = typeof body?.poster === 'string' ? body.poster.trim() : ''
+  const backdrop = typeof body?.backdrop === 'string' ? body.backdrop.trim() : ''
+  const video = typeof body?.video === 'string' ? body.video.trim() : ''
+  const trailer = typeof body?.trailer === 'string' ? body.trailer.trim() : ''
+  const description = typeof body?.description === 'string' ? body.description.trim() : ''
+  const castNames = typeof body?.castNames === 'string' ? body.castNames.trim() : ''
+  const crewNames = typeof body?.crewNames === 'string' ? body.crewNames.trim() : ''
+  const scheduledValue = typeof body?.scheduledFor === 'string' ? body.scheduledFor.trim() : ''
+  const scheduledDate = scheduledValue ? new Date(scheduledValue) : null
+  const scheduledFor = contentStatus === 'scheduled' && scheduledDate && !Number.isNaN(scheduledDate.valueOf()) ? scheduledDate.toISOString() : null
+  const requiresPlayback = contentStatus === 'published' || contentStatus === 'scheduled'
+  if ((rawYear && (!Number.isInteger(year) || year < 1888 || year > 2200))
+    || (rawRating && (!Number.isFinite(rating) || rating < 0 || rating > 10))) {
+    return { error: 'Enter a valid release year and rating.' }
+  }
+  const missing = [
+    !title && 'title',
+    requiresPlayback && (!Number.isInteger(year) || year < 1888 || year > 2200) && 'release year',
+    requiresPlayback && (!Number.isFinite(rating) || rating < 0 || rating > 10) && 'rating',
+    requiresPlayback && !rawType && 'type',
+    requiresPlayback && !rawAgeRating && 'age rating',
+    requiresPlayback && !rawGenre && 'genre',
+    requiresPlayback && !duration && 'duration',
+    requiresPlayback && !poster && 'poster',
+    requiresPlayback && !description && 'description',
+    requiresPlayback && !video && 'playback source',
+  ].filter(Boolean)
+  if (missing.length) return { error: `Complete the required fields: ${missing.join(', ')}.` }
+  if (contentStatus === 'scheduled' && (!scheduledFor || new Date(scheduledFor) <= new Date())) return { error: 'Choose a future date and time for scheduled publication.' }
+  if (!validMediaUrl(video) || !validMediaUrl(trailer) || !validMediaUrl(poster) || !validMediaUrl(backdrop)) return { error: 'Artwork, playback, trailer, and backdrop links must use http or https.' }
+
+  const categories = await resolveMovieCategories(rawType, rawGenre, rawAgeRating)
+  const missingCategories = [
+    (requiresPlayback || rawType) && !categories.type_name && 'type',
+    (requiresPlayback || rawGenre) && !categories.genre_name && 'genre',
+    (requiresPlayback || rawAgeRating) && !categories.age_name && 'age rating',
+  ].filter(Boolean)
+  if (missingCategories.length) return { error: `Neon could not match the selected ${missingCategories.join(', ')}. Refresh the options and retry.` }
+  return { movie: {
+    title, type: categories.type_name, year, rating, ageRating: categories.age_name || '16+',
+    genre: categories.genre_name, duration: duration || null, poster: poster || null,
+    backdrop: backdrop || null, video: video || null, trailer: trailer || null,
+    castNames: castNames || null, crewNames: crewNames || null, description: description || null,
+    contentStatus, scheduledFor,
+  } }
 }
 
 async function resolveMovieCategories(type, genre, ageRating) {
@@ -171,10 +232,10 @@ async function handle(request) {
     const isAdmin = userId ? await requireAdmin(userId) : false
     const [result, filterResult] = await Promise.all([pool.query(`SELECT ${movieFields()} FROM public.movies m
       LEFT JOIN public.movie_categories agecat ON agecat.name = m.age_rating AND agecat.kind = 'age'
-      WHERE $2::boolean OR COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
+      WHERE ${publicTitlePredicate} AND ($2::boolean OR COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
         WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
-      ) ORDER BY m.id`, [userId, isAdmin]), pool.query('SELECT name, kind, minimum_age FROM public.movie_categories ORDER BY kind, lower(name)')])
+      )) ORDER BY m.id`, [userId, isAdmin]), pool.query('SELECT name, kind, minimum_age FROM public.movie_categories ORDER BY kind, lower(name)')])
     return json({ movies: result.rows, categories: filterResult.rows })
   }
 
@@ -185,7 +246,7 @@ async function handle(request) {
         COALESCE(json_agg(json_build_object('id',m.id,'title',m.title,'type',m.type,'year',m.year,
           'rating',m.rating::text,'age_rating',m.age_rating,'genre',m.genre,'duration',m.duration,
           'poster',m.poster_url,'backdrop',m.backdrop_url,'video',m.video_url,'description',m.description))
-          FILTER (WHERE m.id IS NOT NULL AND ($2::boolean OR COALESCE(agecat.minimum_age,0)=0 OR EXISTS (
+          FILTER (WHERE m.id IS NOT NULL AND (m.content_status = 'published' OR (m.content_status = 'scheduled' AND m.scheduled_for <= now())) AND ($2::boolean OR COALESCE(agecat.minimum_age,0)=0 OR EXISTS (
             SELECT 1 FROM public.app_user_profiles p WHERE p.user_id=$1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
           ))), '[]'::json) AS movies
       FROM public.homepage_sections h LEFT JOIN public.homepage_section_movies hm ON hm.section_id=h.id
@@ -240,10 +301,10 @@ async function handle(request) {
       LEFT JOIN searched q ON q.movie_id=m.id LEFT JOIN preference p ON p.genre=m.genre
       LEFT JOIN unfinished u ON u.movie_id=m.id
       LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
-      WHERE $2::boolean OR coalesce(agecat.minimum_age,0)=0 OR EXISTS (
+      WHERE ${publicTitlePredicate} AND ($2::boolean OR coalesce(agecat.minimum_age,0)=0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles ap WHERE ap.user_id=$1
           AND ap.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
-      )`, [userId,isAdmin])
+      ))`, [userId,isAdmin])
     const rows = result.rows
     const max = (key) => Math.max(1, ...rows.map((movie) => Number(movie[key]) || 0))
     const maxima = Object.fromEntries(['views_24h','views_7d','views_prev7d','views_all','viewers_all','watch_seconds','nearby_views','saves','searches','genre_affinity','rating','year'].map((key) => [key, max(key)]))
@@ -311,7 +372,7 @@ async function handle(request) {
       WHERE w.user_id = $1 AND (COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
         WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
-      ))
+      )) AND ${publicTitlePredicate}
       ORDER BY w.added_at DESC`, [userId])
     return json({ movies: result.rows })
   }
@@ -325,7 +386,7 @@ async function handle(request) {
         WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
       ) AS allowed FROM public.movies m
       LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
-      WHERE m.id = $1`, [movieId, userId])
+      WHERE m.id = $1 AND ${publicTitlePredicate}`, [movieId, userId])
     if (!allowed.rowCount) return error('Movie not found.', 404)
     if (!allowed.rows[0].allowed) return error('This title is only available to verified adult accounts.', 403)
     const result = await pool.query(`INSERT INTO public.watchlist_items (user_id, movie_id)
@@ -352,7 +413,7 @@ async function handle(request) {
         WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
       ) AS allowed FROM public.movies m
       LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
-      WHERE m.id = $1`, [movieId, userId])
+      WHERE m.id = $1 AND ${publicTitlePredicate}`, [movieId, userId])
     if (!allowed.rowCount) return error('Movie not found.', 404)
     if (!allowed.rows[0].allowed) return error('This title is only available to verified adult accounts.', 403)
     const result = await pool.query(`INSERT INTO public.movie_view_sessions (user_id, movie_id)
@@ -390,6 +451,24 @@ async function handle(request) {
 
   if (request.method === 'POST' && path === '/admin/movies') {
     const body = await readJson(request)
+    if (body?.contentStatus) {
+      const prepared = await prepareMovieInput(body)
+      if (prepared.error) return error(prepared.error)
+      const movie = prepared.movie
+      if (movie.contentStatus !== 'draft' && !(await hasAdminPermission(userId, 'catalog.publish'))) return error('Only an administrator can publish, schedule, or archive a title.', 403)
+      const result = await pool.query(`INSERT INTO public.movies
+        (title,type,year,rating,age_rating,genre,duration,poster_url,backdrop_url,video_url,trailer_url,cast_names,crew_names,description,
+         content_status,scheduled_for,published_at,archived_at,created_by,updated_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
+          CASE WHEN $15='published' THEN now() ELSE NULL END,
+          CASE WHEN $15='archived' THEN now() ELSE NULL END,$17,$17)
+        RETURNING ${movieFields()}`,
+      [movie.title,movie.type,movie.year,movie.rating,movie.ageRating,movie.genre,movie.duration,movie.poster,movie.backdrop,movie.video,
+        movie.trailer,movie.castNames,movie.crewNames,movie.description,movie.contentStatus,movie.scheduledFor,userId])
+      await recordAdminAction(userId, movie.contentStatus === 'published' ? 'movie.created' : `movie.${movie.contentStatus}.created`, 'movie', result.rows[0].id, null, { title: movie.title, status: movie.contentStatus, scheduledFor: movie.scheduledFor })
+      return json({ movie: result.rows[0] }, 201)
+    }
+    if (!(await hasAdminPermission(userId, 'catalog.publish'))) return error('Only an administrator can publish a title.', 403)
     const title = typeof body?.title === 'string' ? body.title.trim() : ''
     let type = body?.type
     const year = Number(body?.year)
@@ -427,6 +506,29 @@ async function handle(request) {
   const movieMatch = path.match(/^\/admin\/movies\/(\d+)$/)
   if (request.method === 'PUT' && movieMatch) {
     const body = await readJson(request)
+    if (body && Object.hasOwn(body, 'contentStatus')) {
+      const prior = await pool.query('SELECT title,type,year,genre,age_rating,content_status,scheduled_for FROM public.movies WHERE id=$1', [Number(movieMatch[1])])
+      if (!prior.rowCount) return error('Movie not found.', 404)
+      const prepared = await prepareMovieInput(body, prior.rows[0].content_status)
+      if (prepared.error) return error(prepared.error)
+      const movie = prepared.movie
+      const statusChanged = movie.contentStatus !== prior.rows[0].content_status
+      const oldSchedule = prior.rows[0].scheduled_for ? new Date(prior.rows[0].scheduled_for).valueOf() : null
+      const newSchedule = movie.scheduledFor ? new Date(movie.scheduledFor).valueOf() : null
+      const scheduleChanged = oldSchedule !== newSchedule
+      if ((statusChanged || scheduleChanged) && !(await hasAdminPermission(userId, 'catalog.publish'))) return error('Only an administrator can change a title publication status or schedule.', 403)
+      const result = await pool.query(`UPDATE public.movies SET
+        title=$1,type=$2,year=$3,rating=$4,age_rating=$5,genre=$6,duration=$7,poster_url=$8,backdrop_url=$9,video_url=$10,
+        trailer_url=$11,cast_names=$12,crew_names=$13,description=$14,content_status=$15,scheduled_for=$16,
+        published_at=CASE WHEN $15='published' AND content_status<>'published' THEN now() WHEN $15='published' THEN coalesce(published_at,now()) ELSE published_at END,
+        archived_at=CASE WHEN $15='archived' AND content_status<>'archived' THEN now() WHEN $15='archived' THEN archived_at ELSE NULL END,
+        updated_at=now(),updated_by=$17 WHERE id=$18 RETURNING ${movieFields()}`,
+      [movie.title,movie.type,movie.year,movie.rating,movie.ageRating,movie.genre,movie.duration,movie.poster,movie.backdrop,movie.video,
+        movie.trailer,movie.castNames,movie.crewNames,movie.description,movie.contentStatus,movie.scheduledFor,userId,Number(movieMatch[1])])
+      const action = statusChanged ? `movie.${movie.contentStatus}` : 'movie.updated'
+      await recordAdminAction(userId, action, 'movie', movieMatch[1], prior.rows[0], { title: movie.title, status: movie.contentStatus, scheduledFor: movie.scheduledFor })
+      return result.rowCount ? json({ movie: result.rows[0] }) : error('Movie not found.', 404)
+    }
     const title = typeof body?.title === 'string' ? body.title.trim() : ''
     let type = body?.type
     const year = Number(body?.year)
@@ -625,6 +727,10 @@ async function handle(request) {
       pool.query(`SELECT
         (SELECT count(*)::integer FROM public.movies WHERE type='Movie') AS movies,
         (SELECT count(*)::integer FROM public.movies WHERE type='Series') AS series,
+        (SELECT count(*)::integer FROM public.movies WHERE content_status='published') AS published_titles,
+        (SELECT count(*)::integer FROM public.movies WHERE content_status='draft') AS draft_titles,
+        (SELECT count(*)::integer FROM public.movies WHERE content_status='scheduled') AS scheduled_titles,
+        (SELECT count(*)::integer FROM public.movies WHERE content_status='archived') AS archived_titles,
         (SELECT count(*)::integer FROM neon_auth."user") AS registered_users,
         count(DISTINCT user_id)::integer AS viewers,
         count(*)::integer AS views,

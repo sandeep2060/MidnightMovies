@@ -3,21 +3,32 @@ CREATE SEQUENCE IF NOT EXISTS public.movies_id_seq;
 CREATE TABLE IF NOT EXISTS public.movies (
   id integer PRIMARY KEY DEFAULT nextval('public.movies_id_seq'),
   title text NOT NULL,
-  type text NOT NULL,
-  year smallint NOT NULL,
-  rating numeric(3,1) NOT NULL CHECK (rating BETWEEN 0 AND 10),
+  type text,
+  year smallint,
+  rating numeric(3,1) CHECK (rating BETWEEN 0 AND 10),
   age_rating text NOT NULL DEFAULT '16+',
-  genre text NOT NULL,
-  duration text NOT NULL,
-  poster_url text NOT NULL,
+  genre text,
+  duration text,
+  poster_url text,
   backdrop_url text,
   video_url text,
   trailer_url text,
   cast_names text,
   crew_names text,
-  description text NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now()
+  description text,
+  content_status text NOT NULL DEFAULT 'published' CHECK (content_status IN ('draft', 'published', 'scheduled', 'archived')),
+  scheduled_for timestamptz,
+  published_at timestamptz,
+  archived_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  created_by text,
+  updated_by text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (content_status <> 'scheduled' OR scheduled_for IS NOT NULL)
 );
+
+CREATE INDEX IF NOT EXISTS movies_content_status_schedule_idx
+  ON public.movies (content_status, scheduled_for, id);
 
 ALTER SEQUENCE public.movies_id_seq OWNED BY public.movies.id;
 
