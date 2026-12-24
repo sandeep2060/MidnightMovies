@@ -77,7 +77,8 @@ async function readJson(request) {
 
 function movieFields() {
   return `id, title, type, year, rating::text AS rating, age_rating, genre, duration,
-    poster_url AS poster, backdrop_url AS backdrop, video_url AS video, description`
+    poster_url AS poster, backdrop_url AS backdrop, video_url AS video, trailer_url AS trailer,
+    cast_names, crew_names, description`
 }
 
 function validMediaUrl(value) {
@@ -332,14 +333,17 @@ async function handle(request) {
     const poster = typeof body?.poster === 'string' ? body.poster.trim() : ''
     const description = typeof body?.description === 'string' ? body.description.trim() : ''
     const video = typeof body?.video === 'string' ? body.video.trim() : ''
-    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !video || !validMediaUrl(video) || !(await hasMovieCategories(type, genre, ageRating))) {
+    const trailer = typeof body?.trailer === 'string' ? body.trailer.trim() : ''
+    const castNames = typeof body?.castNames === 'string' ? body.castNames.trim() : ''
+    const crewNames = typeof body?.crewNames === 'string' ? body.crewNames.trim() : ''
+    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !video || !validMediaUrl(video) || !validMediaUrl(trailer) || !(await hasMovieCategories(type, genre, ageRating))) {
       return error('Complete every title field and add a valid http or https playback source.')
     }
     const result = await pool.query(`INSERT INTO public.movies
-      (title, type, year, rating, age_rating, genre, duration, poster_url, backdrop_url, video_url, description)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      (title, type, year, rating, age_rating, genre, duration, poster_url, backdrop_url, video_url, trailer_url, cast_names, crew_names, description)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
       RETURNING ${movieFields()}`,
-    [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, video, description])
+    [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, video, trailer || null, castNames || null, crewNames || null, description])
     await recordAdminAction(userId, 'movie.created', 'movie', result.rows[0].id, null, { title, type, year, genre, ageRating })
     return json({ movie: result.rows[0] }, 201)
   }
@@ -362,12 +366,15 @@ async function handle(request) {
     const poster = typeof body?.poster === 'string' ? body.poster.trim() : ''
     const description = typeof body?.description === 'string' ? body.description.trim() : ''
     const video = typeof body?.video === 'string' ? body.video.trim() : ''
-    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !video || !validMediaUrl(video) || !(await hasMovieCategories(type, genre, ageRating))) return error('Complete every title field and add a valid http or https playback source.')
+    const trailer = typeof body?.trailer === 'string' ? body.trailer.trim() : ''
+    const castNames = typeof body?.castNames === 'string' ? body.castNames.trim() : ''
+    const crewNames = typeof body?.crewNames === 'string' ? body.crewNames.trim() : ''
+    if (!title || !Number.isInteger(year) || rating < 0 || rating > 10 || !genre || !duration || !poster || !description || !video || !validMediaUrl(video) || !validMediaUrl(trailer) || !(await hasMovieCategories(type, genre, ageRating))) return error('Complete every title field and add valid http or https media links.')
     const prior = await pool.query('SELECT title,type,year,genre,age_rating FROM public.movies WHERE id=$1', [Number(movieMatch[1])])
     if (!prior.rowCount) return error('Movie not found.', 404)
-    const result = await pool.query(`UPDATE public.movies SET title=$1,type=$2,year=$3,rating=$4,age_rating=$5,genre=$6,duration=$7,poster_url=$8,backdrop_url=$9,video_url=$10,description=$11
-      WHERE id=$12 RETURNING ${movieFields()}`,
-    [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, video, description, Number(movieMatch[1])])
+    const result = await pool.query(`UPDATE public.movies SET title=$1,type=$2,year=$3,rating=$4,age_rating=$5,genre=$6,duration=$7,poster_url=$8,backdrop_url=$9,video_url=$10,trailer_url=$11,cast_names=$12,crew_names=$13,description=$14
+      WHERE id=$15 RETURNING ${movieFields()}`,
+    [title, type, year, rating, ageRating, genre, duration, poster, body.backdrop || null, video, trailer || null, castNames || null, crewNames || null, description, Number(movieMatch[1])])
     await recordAdminAction(userId, 'movie.updated', 'movie', movieMatch[1], prior.rows[0], { title, type, year, genre, ageRating })
     return result.rowCount ? json({ movie: result.rows[0] }) : error('Movie not found.', 404)
   }

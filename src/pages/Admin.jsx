@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Activity, Ban, Clock3, Film, ListVideo, Plus, RefreshCw, Search, ShieldAlert, Tags, Trash2, Unlock, Users, X } from 'lucide-react'
-import { Link, NavLink, useLocation } from 'react-router-dom'
+import { Activity, Ban, Clock3, Film, ListVideo, Plus, RefreshCw, Search, ShieldAlert, Tags, Trash2, Unlock, Users, X, Upload, ArrowUpDown } from 'lucide-react'
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { apiRequest } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 
-const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', video: '', description: '' }
+const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', video: '', trailer: '', castNames: '', crewNames: '', description: '' }
 const minutes = (seconds) => `${Math.floor(Number(seconds || 0) / 60).toLocaleString()} min`
 const watchTime = (seconds) => {
   const total = Math.max(0, Number(seconds || 0))
@@ -26,6 +26,7 @@ const exportCsv = (filename, rows) => {
 export default function Admin() {
   const { user, role, loading } = useAuth()
   const { pathname } = useLocation()
+  const navigate = useNavigate()
   const activeSection = pathname.split('/')[2] || 'overview'
   const pageTitle = ({ overview: 'Overview', content: 'Content', users: 'Users', analytics: 'Analytics', 'search-insights': 'Search insights', sessions: 'Viewer sessions', audit: 'Audit log' })[activeSection] || 'Overview'
   const [analytics, setAnalytics] = useState(null)
@@ -37,6 +38,11 @@ export default function Admin() {
   const [categories, setCategories] = useState([])
   const [catalog, setCatalog] = useState([])
   const [userFilter, setUserFilter] = useState('')
+  const [catalogFilter, setCatalogFilter] = useState('')
+  const [catalogType, setCatalogType] = useState('All')
+  const [catalogSort, setCatalogSort] = useState('title')
+  const [selectedMovies, setSelectedMovies] = useState([])
+  const [globalSearch, setGlobalSearch] = useState('')
   const [period, setPeriod] = useState('30d')
   const [movie, setMovie] = useState(blankMovie)
   const [editingId, setEditingId] = useState(null)
@@ -136,6 +142,24 @@ export default function Admin() {
     } catch (cause) { setError(cause.message || 'Could not delete this title.') }
   }
 
+  async function deleteSelectedMovies() {
+    const selected = catalog.filter((item) => selectedMovies.includes(item.id))
+    if (!selected.length || !window.confirm(`Delete ${selected.length} selected title${selected.length === 1 ? '' : 's'}? This cannot be undone.`)) return
+    setBusy(true); setError('')
+    try {
+      for (const item of selected) await apiRequest(`/admin/movies/${item.id}`, { method: 'DELETE' })
+      setSelectedMovies([]); setNotice(`${selected.length} title${selected.length === 1 ? '' : 's'} deleted.`)
+      window.dispatchEvent(new Event('movies-updated')); await load()
+    } catch (cause) { setError(cause.message || 'Could not delete selected titles.') }
+    finally { setBusy(false) }
+  }
+
+  const visibleCatalog = useMemo(() => catalog
+    .filter((item) => catalogType === 'All' || item.type === catalogType)
+    .filter((item) => `${item.id} ${item.title} ${item.genre} ${item.year}`.toLowerCase().includes(catalogFilter.toLowerCase().trim()))
+    .sort((a, b) => catalogSort === 'year' ? Number(b.year) - Number(a.year) : catalogSort === 'rating' ? Number(b.rating) - Number(a.rating) : a.title.localeCompare(b.title)),
+  [catalog, catalogFilter, catalogSort, catalogType])
+
   async function saveCategory(event) {
     event.preventDefault()
     try { await apiRequest('/admin/categories', { method: 'POST', body: { name: categoryName, kind: categoryKind, minimumAge: Number(categoryMinimumAge) } }); setCategoryName(''); setNotice('Category created.'); await load() }
@@ -164,7 +188,7 @@ export default function Admin() {
   return <div className="admin-workspace"><aside className="admin-sidebar"><Link className="admin-sidebar-brand" to="/"><span className="brand-mark"><Film size={17}/></span><span>midnight<span className="brand-accent">movies</span></span></Link><span className="admin-nav-label">CONTROL CENTER</span><nav aria-label="Admin navigation">
       <NavLink end to="/admin"><Activity size={16}/> Overview</NavLink><NavLink to="/admin/content"><Film size={16}/> Content</NavLink><NavLink to="/admin/users"><Users size={16}/> Users</NavLink><NavLink to="/admin/analytics"><Clock3 size={16}/> Analytics</NavLink><NavLink to="/admin/search-insights"><Search size={16}/> Search insights</NavLink><NavLink to="/admin/sessions"><Clock3 size={16}/> Viewer sessions</NavLink><NavLink to="/admin/audit"><ShieldAlert size={16}/> Audit log</NavLink>
     </nav><div className="admin-sidebar-bottom"><span className="admin-live-dot"/> Live database data</div></aside><main className="admin-main">
-    <div className="admin-topline"><div><span className="admin-breadcrumb">CONTROL CENTER /</span> {pageTitle}</div><div className="admin-top-actions"><span>{user.name || user.email}</span><button className="button button-ghost admin-refresh" onClick={load} disabled={loadingData}><RefreshCw size={15} className={loadingData ? 'spin' : ''}/> Refresh</button></div></div>
+    <div className="admin-topline"><div><span className="admin-breadcrumb">CONTROL CENTER /</span> {pageTitle}</div><div className="admin-top-actions"><label className="admin-global-search"><Search size={14}/><input aria-label="Search admin catalog" value={globalSearch} onChange={(event) => { setGlobalSearch(event.target.value); setCatalogFilter(event.target.value) }} onKeyDown={(event) => { if (event.key === 'Enter') navigate('/admin/content') }} placeholder="Find title or ID"/></label><button className="button button-primary admin-quick-upload" onClick={() => { navigate('/admin/content'); setTimeout(() => document.querySelector('.publish-panel')?.scrollIntoView({ behavior: 'smooth' }), 100) }}><Upload size={14}/> Upload</button><span>{user.name || user.email}</span><button className="button button-ghost admin-refresh" onClick={load} disabled={loadingData}><RefreshCw size={15} className={loadingData ? 'spin' : ''}/> Refresh</button></div></div>
     <div className="admin-heading"><div><span className="muted-kicker">MIDNIGHT MOVIES / CONTROL ROOM</span><h1>{pageTitle}<span className="red-period">.</span></h1><p>Welcome, {user.name || user.email}. Review {pageTitle.toLowerCase()} information.</p></div></div>
     {error && <div className="admin-alert error">{error}</div>}{notice && <div className="admin-alert success">{notice}<button aria-label="Dismiss message" onClick={() => setNotice('')}><X size={14}/></button></div>}
     {activeSection === 'overview' && (    <section className="admin-stats" id="admin-overview">
@@ -174,6 +198,7 @@ export default function Admin() {
       <article className="admin-stat"><span><Users size={17}/> Active viewers</span><strong>{Number(summary.viewers).toLocaleString()}</strong><small>in selected period</small></article>
       <article className="admin-stat"><span><Activity size={17}/> Preview opens</span><strong>{Number(summary.views).toLocaleString()}</strong><small>title page sessions</small></article>
       <article className="admin-stat"><span><Clock3 size={17}/> Active sessions</span><strong>{Number(summary.active_sessions).toLocaleString()}</strong><small>heartbeat in last 5 minutes</small></article>
+      <article className="admin-stat"><span><Clock3 size={17}/> Watch time</span><strong>{watchTime(summary.active_seconds)}</strong><small>in selected period</small></article>
     </section>)}
 
     {(activeSection === 'overview' || activeSection === 'analytics') && (    <div className="admin-columns" id="admin-analytics">
@@ -218,14 +243,18 @@ export default function Admin() {
         <label className="form-span-2">Or poster URL<input type="url" value={movie.poster} onChange={(e) => setMovie({ ...movie, poster: e.target.value })} placeholder="https://…" required={!posterFile}/></label>
         <label className="form-span-2">Backdrop URL<input type="url" value={movie.backdrop} onChange={(e) => setMovie({ ...movie, backdrop: e.target.value })} placeholder="Optional"/></label>
         <label className="form-span-2">Playback link<input type="url" value={movie.video} onChange={(e) => { setMovie({ ...movie, video: e.target.value }); setVideoFile(null) }} placeholder="MP4, WebM, YouTube, Vimeo, or an embeddable video link" required={!videoFile}/><small>Direct video files use the built-in player. YouTube, Vimeo, and other embeddable links open in the embedded player.</small></label>
+        <label>Trailer URL<input type="url" value={movie.trailer} onChange={(e) => setMovie({ ...movie, trailer: e.target.value })} placeholder="Optional trailer link"/></label>
+        <label>Cast<input value={movie.castNames} onChange={(e) => setMovie({ ...movie, castNames: e.target.value })} placeholder="Names separated by commas"/></label>
+        <label>Crew<input value={movie.crewNames} onChange={(e) => setMovie({ ...movie, crewNames: e.target.value })} placeholder="Director, writers, etc."/></label>
         <label className="form-span-2">Or upload video<input type="file" accept="video/*,.mp4,.webm,.mov,.m4v,.ogv" onChange={(e) => { setVideoFile(e.target.files?.[0] ?? null); setMovie((current) => ({ ...current, video: '' })); setUploadProgress(0) }}/><small>Large video files upload to Neon Object Storage in chunks. MP4 (H.264/AAC) and WebM are the most widely playable formats.</small>{busy && videoFile && <small>Uploading video: {uploadProgress}%</small>}</label>
         <label className="form-span-2">Description<textarea rows="4" value={movie.description} onChange={(e) => setMovie({ ...movie, description: e.target.value })} maxLength={2000} required/></label>
         <div className="form-actions form-span-2"><span>Only administrators can publish catalog updates.</span><div className="button-row">{editingId && <button type="button" className="button button-ghost" onClick={() => { setMovie(blankMovie); setEditingId(null); setPosterFile(null); setVideoFile(null) }}>Cancel</button>}<button className="button button-primary" disabled={busy}>{busy ? <><RefreshCw size={15} className="spin"/> {videoFile ? `Uploading ${uploadProgress}%` : 'Saving…'}</> : editingId ? 'Save changes' : <><Plus size={15}/> Publish title</>}</button></div></div>
       </form>
     </section>
 
-    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ALL TITLES</span><h2>Catalog</h2></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('catalog.csv', catalog)}>Export CSV</button><span className="panel-badge">{catalog.length} titles</span></div></div>
-      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Title</th><th>Type</th><th>Year</th><th>Category</th><th>Rating</th><th>Playback</th><th>Actions</th></tr></thead><tbody>{catalog.map((item) => <tr key={item.id}><td>{item.title}</td><td>{item.type}</td><td>{item.year}</td><td>{item.genre}</td><td>{item.age_rating}</td><td>{item.video ? 'Ready' : 'Missing'}</td><td><div className="button-row"><button className="table-action" onClick={() => { setMovie({ title:item.title,type:item.type,year:String(item.year),rating:String(item.rating),ageRating:item.age_rating,genre:item.genre,duration:item.duration,poster:item.poster,backdrop:item.backdrop||'',video:item.video||'',description:item.description }); setEditingId(item.id); window.scrollTo({top:document.querySelector('.publish-panel')?.getBoundingClientRect().top + window.scrollY - 90,behavior:'smooth'}) }}>Edit</button><button className="table-action danger" onClick={() => deleteMovie(item)}><Trash2 size={13}/> Delete</button></div></td></tr>)}{!catalog.length && <tr><td colSpan="7">No titles found.</td></tr>}</tbody></table></div>
+    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ALL TITLES</span><h2>Catalog</h2></div><div className="button-row">{selectedMovies.length > 0 && <button type="button" className="table-action danger" disabled={busy} onClick={deleteSelectedMovies}><Trash2 size={13}/> Delete {selectedMovies.length} selected</button>}<button type="button" className="table-action" onClick={() => exportCsv('catalog.csv', visibleCatalog)}>Export CSV</button><span className="panel-badge">{visibleCatalog.length} of {catalog.length} titles</span></div></div>
+      <div className="catalog-toolbar"><label className="admin-filter"><Search size={15}/><input value={catalogFilter} onChange={(event) => { setCatalogFilter(event.target.value); setGlobalSearch(event.target.value) }} placeholder="Search by title, ID, genre, or year"/></label><select aria-label="Filter catalog by type" value={catalogType} onChange={(event) => setCatalogType(event.target.value)}><option>All</option>{categories.filter((item) => item.kind === 'type').map((item) => <option key={item.name}>{item.name}</option>)}</select><button className="table-action" onClick={() => setCatalogSort((value) => value === 'title' ? 'year' : value === 'year' ? 'rating' : 'title')}><ArrowUpDown size={13}/> Sort: {catalogSort}</button></div>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th><input type="checkbox" aria-label="Select all filtered titles" checked={visibleCatalog.length > 0 && visibleCatalog.every((item) => selectedMovies.includes(item.id))} onChange={(event) => setSelectedMovies(event.target.checked ? [...new Set([...selectedMovies, ...visibleCatalog.map((item) => item.id)])] : selectedMovies.filter((id) => !visibleCatalog.some((item) => item.id === id)))}/></th><th>Title</th><th>Type</th><th>Year</th><th>Category</th><th>Rating</th><th>Playback</th><th>Actions</th></tr></thead><tbody>{visibleCatalog.map((item) => <tr key={item.id}><td><input type="checkbox" aria-label={`Select ${item.title}`} checked={selectedMovies.includes(item.id)} onChange={(event) => setSelectedMovies(event.target.checked ? [...selectedMovies, item.id] : selectedMovies.filter((id) => id !== item.id))}/></td><td><span className="catalog-title-cell">{item.poster && <img src={item.poster} alt=""/>}<span>{item.title}<small>#{item.id}</small></span></span></td><td>{item.type}</td><td>{item.year}</td><td>{item.genre}</td><td>{item.rating}</td><td>{item.video ? 'Ready' : 'Missing'}</td><td><div className="button-row"><button className="table-action" onClick={() => { setMovie({ title:item.title,type:item.type,year:String(item.year),rating:String(item.rating),ageRating:item.age_rating,genre:item.genre,duration:item.duration,poster:item.poster,backdrop:item.backdrop||'',video:item.video||'',trailer:item.trailer||'',castNames:item.cast_names||'',crewNames:item.crew_names||'',description:item.description }); setEditingId(item.id); window.scrollTo({top:document.querySelector('.publish-panel')?.getBoundingClientRect().top + window.scrollY - 90,behavior:'smooth'}) }}>Edit</button><button className="table-action danger" onClick={() => deleteMovie(item)}><Trash2 size={13}/> Delete</button></div></td></tr>)}{!visibleCatalog.length && <tr><td colSpan="8">No titles match these filters.</td></tr>}</tbody></table></div>
     </section>
  </>)}
     {activeSection === 'audit' && (    <section className="admin-panel" id="admin-audit"><div className="panel-heading"><div><span className="muted-kicker">ADMIN CHANGE HISTORY</span><h2>Audit log</h2><p>Recent content, category, and user status changes performed by admins.</p></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('admin-audit.csv', auditLogs)}>Export CSV</button><span className="panel-badge">{auditLogs.length} records</span></div></div><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Record</th><th>Previous state</th><th>New state</th></tr></thead><tbody>{auditLogs.map((entry) => <tr key={entry.id}><td>{dateTime(entry.created_at)}</td><td>{entry.actor_name || entry.actor_email || entry.actor_user_id}</td><td>{entry.action}</td><td>{entry.target_type} {entry.target_id}</td><td>{entry.previous_state ? JSON.stringify(entry.previous_state) : '—'}</td><td>{entry.new_state ? JSON.stringify(entry.new_state) : '—'}</td></tr>)}{!auditLogs.length && <tr><td colSpan="6">No recorded admin changes yet.</td></tr>}</tbody></table></div></section>)}
