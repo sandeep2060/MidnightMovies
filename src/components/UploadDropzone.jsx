@@ -46,8 +46,10 @@ export default function UploadDropzone({ label, accept, file, currentUrl = '', p
     const dropped = event.dataTransfer.files?.[0]
     if (dropped) select(dropped)
   }
-  const embedUrl = previewKind === 'video' && !file ? videoEmbed(previewUrl) : null
   const isDirectVideo = previewKind === 'video' && (file || /\.(mp4|m4v|webm|ogv|ogg|mov)(?:$|\?)/i.test(previewUrl))
+  const embedUrl = previewKind === 'video' && !file
+    ? videoEmbed(previewUrl) || (!isDirectVideo && /^https?:\/\//i.test(previewUrl) ? previewUrl : null)
+    : null
   return <div className="media-drop-field">
     <span className="media-drop-label">{label}</span>
     <div className={`media-dropzone ${dragging ? 'dragging' : ''} ${disabled ? 'is-disabled' : ''}`} onDragOver={(event) => { event.preventDefault(); if (!disabled) setDragging(true) }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false) }} onDrop={handleDrop}>
