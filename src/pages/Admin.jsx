@@ -9,30 +9,30 @@ import UploadDropzone from '../components/UploadDropzone'
 const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', video: '', trailer: '', castNames: '', crewNames: '', description: '' }
 const matchingCategory = (value, categories) => categories.find((category) => category.toLowerCase() === String(value || '').trim().toLowerCase()) || ''
 const adminNavGroups = [
-  { key: 'main', label: 'Main', items: [{ key: 'overview', label: 'Dashboard', to: '/admin', icon: Activity }] },
+  { key: 'main', label: 'Main', items: [{ key: 'overview', label: 'Dashboard', to: '/admin', icon: Activity, permission: 'analytics.read' }] },
   { key: 'content', label: 'Content', items: [
-    { key: 'content', label: 'Movies & series', to: '/admin/content', icon: Film },
-    { key: 'series', label: 'Seasons & episodes', to: '/admin/series', icon: ListVideo },
-    { key: 'media', label: 'Media library', to: '/admin/media', icon: Upload },
-    { key: 'transcoding', label: 'Transcoding', to: '/admin/transcoding', icon: RefreshCw },
+    { key: 'content', label: 'Movies & series', to: '/admin/content', icon: Film, permission: 'catalog.read' },
+    { key: 'series', label: 'Seasons & episodes', to: '/admin/series', icon: ListVideo, permission: 'catalog.read' },
+    { key: 'media', label: 'Media library', to: '/admin/media', icon: Upload, permission: 'media.manage' },
+    { key: 'transcoding', label: 'Transcoding', to: '/admin/transcoding', icon: RefreshCw, permission: 'media.manage' },
   ] },
-  { key: 'website', label: 'Website management', items: [{ key: 'homepage', label: 'Homepage builder', to: '/admin/homepage', icon: Activity }] },
+  { key: 'website', label: 'Website management', items: [{ key: 'homepage', label: 'Homepage builder', to: '/admin/homepage', icon: Activity, permission: 'homepage.manage' }] },
   { key: 'users', label: 'Users', items: [
-    { key: 'users', label: 'User accounts', to: '/admin/users', icon: Users },
-    { key: 'sessions', label: 'Watch sessions', to: '/admin/sessions', icon: Clock3 },
+    { key: 'users', label: 'User accounts', to: '/admin/users', icon: Users, permission: 'users.read' },
+    { key: 'sessions', label: 'Watch sessions', to: '/admin/sessions', icon: Clock3, permission: 'analytics.read' },
   ] },
   { key: 'analytics', label: 'Analytics', items: [
-    { key: 'analytics', label: 'Overview', to: '/admin/analytics', icon: Activity },
-    { key: 'search-insights', label: 'Search insights', to: '/admin/search-insights', icon: Search },
+    { key: 'analytics', label: 'Overview', to: '/admin/analytics', icon: Activity, permission: 'analytics.read' },
+    { key: 'search-insights', label: 'Search insights', to: '/admin/search-insights', icon: Search, permission: 'analytics.read' },
   ] },
   { key: 'monetization', label: 'Monetization', items: [
-    { key: 'plans', label: 'Plans', to: '/admin/plans', icon: Tags },
-    { key: 'subscriptions', label: 'Subscriptions', to: '/admin/subscriptions', icon: Users },
-    { key: 'ads', label: 'Ad placements', to: '/admin/ads', icon: ListVideo },
+    { key: 'plans', label: 'Plans', to: '/admin/plans', icon: Tags, permission: 'monetization.manage' },
+    { key: 'subscriptions', label: 'Subscriptions', to: '/admin/subscriptions', icon: Users, permission: 'monetization.manage' },
+    { key: 'ads', label: 'Ad placements', to: '/admin/ads', icon: ListVideo, permission: 'monetization.manage' },
   ] },
   { key: 'system', label: 'System', items: [
-    { key: 'roles', label: 'Roles & permissions', to: '/admin/roles', icon: ShieldAlert },
-    { key: 'audit', label: 'Audit log', to: '/admin/audit', icon: Clock3 },
+    { key: 'roles', label: 'Roles & permissions', to: '/admin/roles', icon: ShieldAlert, permission: 'roles.manage' },
+    { key: 'audit', label: 'Audit log', to: '/admin/audit', icon: Clock3, permission: 'audit.read' },
   ] },
 ]
 const minutes = (seconds) => `${Math.floor(Number(seconds || 0) / 60).toLocaleString()} min`
@@ -54,14 +54,17 @@ const exportCsv = (filename, rows) => {
 }
 
 export default function Admin() {
-  const { user, role, loading } = useAuth()
+  const { user, role, permissions = [], loading } = useAuth()
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const activeSection = pathname.split('/')[2] || 'overview'
-  const activeGroup = adminNavGroups.find((group) => group.items.some((item) => item.key === activeSection))?.key || 'main'
+  const can = useCallback((permission) => role === 'admin' || role === 'super_admin' || permissions.includes('*') || permissions.includes(permission), [permissions, role])
+  const availableNavGroups = useMemo(() => adminNavGroups.map((group) => ({ ...group, items: group.items.filter((item) => can(item.permission)) })).filter((group) => group.items.length), [can])
+  const activeGroup = availableNavGroups.find((group) => group.items.some((item) => item.key === activeSection))?.key || availableNavGroups[0]?.key || 'main'
   const pageTitle = ({ overview: 'Overview', content: 'Movies & series', media: 'Media library', transcoding: 'Transcode jobs', series: 'Series manager', homepage: 'Homepage builder', plans: 'Subscription plans', subscriptions: 'User subscriptions', ads: 'Ad placements', roles: 'Role permissions', users: 'Users', analytics: 'Analytics', 'search-insights': 'Search insights', sessions: 'Viewer sessions', audit: 'Audit log' })[activeSection] || 'Overview'
   const [analytics, setAnalytics] = useState(null)
   const [users, setUsers] = useState([])
+  const [roleDrafts, setRoleDrafts] = useState({})
   const [sessions, setSessions] = useState([])
   const [searches, setSearches] = useState([])
   const [searchInsights, setSearchInsights] = useState([])
@@ -130,36 +133,54 @@ export default function Admin() {
     if (commandOpen) commandInputRef.current?.focus()
   }, [commandOpen])
 
+  useEffect(() => {
+    const requestedPage = adminNavGroups.flatMap((group) => group.items).find((item) => item.key === activeSection)
+    if (can('admin.access') && requestedPage && !can(requestedPage.permission)) {
+      navigate(availableNavGroups[0]?.items[0]?.to || '/', { replace: true })
+    }
+  }, [activeSection, availableNavGroups, can, navigate])
+
   const load = useCallback(async () => {
     setLoadingData(true)
     setError('')
     try {
-      const [nextAnalytics, nextUsers, nextSessions, nextSearches, nextSearchInsights, nextAudit, nextCategories, nextMovies] = await Promise.all([
-        apiRequest(`/admin/analytics?period=${period}`), apiRequest('/admin/users'), apiRequest('/admin/viewing-sessions'),
-        apiRequest('/admin/searches'), apiRequest('/admin/search-insights'), apiRequest('/admin/audit-logs'), apiRequest('/admin/categories'), apiRequest('/admin/movies'),
-      ])
-      setAnalytics(nextAnalytics)
-      setUsers(nextUsers.users)
-      setSessions(nextSessions.sessions)
-      setSearches(nextSearches.searches)
-      setSearchInsights(nextSearchInsights.searches)
-      setAuditLogs(nextAudit.logs)
-      setCategories(nextCategories.categories)
-      const types = nextCategories.categories.filter((category) => category.kind === 'type').map((category) => category.name)
-      const genres = nextCategories.categories.filter((category) => category.kind === 'genre').map((category) => category.name)
-      const ageRatings = nextCategories.categories.filter((category) => category.kind === 'age').map((category) => category.name)
+      const requests = [
+        ['analytics', can('analytics.read'), `/admin/analytics?period=${period}`],
+        ['users', can('users.read'), '/admin/users'],
+        ['sessions', can('analytics.read'), '/admin/viewing-sessions'],
+        ['searches', can('analytics.read'), '/admin/searches'],
+        ['searchInsights', can('analytics.read'), '/admin/search-insights'],
+        ['audit', can('audit.read'), '/admin/audit-logs'],
+        ['categories', can('catalog.read'), '/admin/categories'],
+        ['movies', can('catalog.read'), '/admin/movies'],
+      ].filter(([, allowed]) => allowed)
+      const settled = await Promise.allSettled(requests.map(([, , path]) => apiRequest(path)))
+      const results = Object.fromEntries(requests.map(([key], index) => [key, settled[index].status === 'fulfilled' ? settled[index].value : null]))
+      const failed = settled.find((item) => item.status === 'rejected')
+      if (failed) throw failed.reason
+      if (results.analytics) setAnalytics(results.analytics)
+      if (results.users) setUsers(results.users.users || [])
+      if (results.sessions) setSessions(results.sessions.sessions || [])
+      if (results.searches) setSearches(results.searches.searches || [])
+      if (results.searchInsights) setSearchInsights(results.searchInsights.searches || [])
+      if (results.audit) setAuditLogs(results.audit.logs || [])
+      const nextCategories = results.categories?.categories || []
+      setCategories(nextCategories)
+      const types = nextCategories.filter((category) => category.kind === 'type').map((category) => category.name)
+      const genres = nextCategories.filter((category) => category.kind === 'genre').map((category) => category.name)
+      const ageRatings = nextCategories.filter((category) => category.kind === 'age').map((category) => category.name)
       setMovie((current) => ({
         ...current,
         type: matchingCategory(current.type, types) || types[0] || '',
         genre: current.genre ? matchingCategory(current.genre, genres) || genres[0] || '' : '',
         ageRating: matchingCategory(current.ageRating, ageRatings) || ageRatings[0] || '',
       }))
-      setCatalog(nextMovies.movies)
+      if (results.movies) setCatalog(results.movies.movies || [])
     } catch (cause) { setError(cause.message || 'Could not load admin data.') }
     finally { setLoadingData(false) }
-  }, [period])
+  }, [can, period])
 
-  useEffect(() => { if (role === 'admin') load() }, [load, role])
+  useEffect(() => { if (can('admin.access')) load() }, [can, load])
 
   const chart = useMemo(() => {
     const entries = analytics?.daily ?? []
@@ -245,13 +266,13 @@ export default function Admin() {
 
   const commandResults = useMemo(() => {
     const query = commandQuery.trim().toLocaleLowerCase()
-    const pages = adminNavGroups.flatMap((group) => group.items.map((item) => ({ ...item, kind: 'page', groupLabel: group.label })))
+    const pages = availableNavGroups.flatMap((group) => group.items.map((item) => ({ ...item, kind: 'page', groupLabel: group.label })))
       .filter((item) => !query || `${item.label} ${item.groupLabel}`.toLocaleLowerCase().includes(query))
       .slice(0, 8)
     const titles = catalog.filter((item) => !query || `${item.id} ${item.title} ${item.genre} ${item.year}`.toLocaleLowerCase().includes(query))
       .slice(0, 6).map((item) => ({ kind: 'title', id: item.id, label: item.title, detail: `#${item.id} · ${item.type} · ${item.year}` }))
     return [...pages, ...titles]
-  }, [catalog, commandQuery])
+  }, [availableNavGroups, catalog, commandQuery])
 
   function chooseCommandResult(result) {
     setCommandOpen(false)
@@ -283,9 +304,21 @@ export default function Admin() {
     catch (cause) { setError(cause.message || `Could not ${action} this user.`) }
   }
 
+  async function setUserRole(person) {
+    const nextRole = roleDrafts[person.user_id] || person.role
+    if (nextRole === person.role) return
+    if (!window.confirm(`Change ${person.name || person.email} from ${person.role} to ${nextRole}? This changes their admin access immediately.`)) return
+    try {
+      await apiRequest(`/admin/users/${person.user_id}/role`, { method: 'PUT', body: { role: nextRole } })
+      setRoleDrafts((drafts) => { const next = { ...drafts }; delete next[person.user_id]; return next })
+      setNotice(`${person.email} is now ${nextRole}.`)
+      await load()
+    } catch (cause) { setError(cause.message || 'Could not update this user role.') }
+  }
+
   if (loading) return <main className="page-content inner-page admin-page"><p>Checking your admin access…</p></main>
   if (!user) return <main className="page-content inner-page admin-page"><div className="admin-denied"><ShieldAlert size={25}/><h1>Sign in required</h1><p>Sign in with an admin account to open the dashboard.</p><Link className="button button-primary" to="/auth">Sign in</Link></div></main>
-  if (role !== 'admin') return <main className="page-content inner-page admin-page"><div className="admin-denied"><ShieldAlert size={25}/><h1>Admin access required</h1><p>This account does not have the admin role.</p><Link className="button button-ghost" to="/">Back to Midnight Movies</Link></div></main>
+  if (!can('admin.access')) return <main className="page-content inner-page admin-page"><div className="admin-denied"><ShieldAlert size={25}/><h1>Admin access required</h1><p>This account does not have permission to open the admin panel.</p><Link className="button button-ghost" to="/">Back to Midnight Movies</Link></div></main>
 
   const summary = analytics?.summary ?? { movies: 0, series: 0, registered_users: 0, viewers: 0, views: 0, active_sessions: 0, active_seconds: 0 }
   const shownUsers = users.filter((person) => `${person.name} ${person.email} ${person.phone_number} ${person.location}`.toLowerCase().includes(userFilter.toLowerCase()))
@@ -294,7 +327,7 @@ export default function Admin() {
       <Link className="admin-sidebar-brand" to="/"><span className="brand-mark"><Film size={17}/></span><span>midnight<span className="brand-accent">movies</span></span></Link>
       <span className="admin-nav-label">CONTROL CENTER</span>
       <nav aria-label="Admin navigation">
-        {adminNavGroups.map((group) => {
+        {availableNavGroups.map((group) => {
           const collapsed = collapsedGroups.includes(group.key)
           return <section className="admin-nav-group" key={group.key}>
             <button type="button" className="admin-nav-group-toggle" aria-expanded={!collapsed} onClick={() => setCollapsedGroups((current) => collapsed ? current.filter((key) => key !== group.key) : [...current, group.key])}>
@@ -314,28 +347,28 @@ export default function Admin() {
         <div><span className="admin-breadcrumb">CONTROL CENTER /</span> {pageTitle}</div>
         <div className="admin-top-actions">
           <label className="admin-global-search"><Search size={14}/><input aria-label="Search admin catalog" value={globalSearch} onChange={(event) => { setGlobalSearch(event.target.value); setCatalogFilter(event.target.value) }} onKeyDown={(event) => { if (event.key === 'Enter') navigate('/admin/content') }} placeholder="Find title or ID"/><kbd>Ctrl K</kbd></label>
-          <div className="admin-menu-wrap">
+          {(can('catalog.write') || can('media.manage') || can('homepage.manage') || can('monetization.manage')) && <div className="admin-menu-wrap">
             <button type="button" className="button button-primary admin-quick-upload" aria-expanded={quickAddOpen} onClick={() => { setQuickAddOpen((open) => !open); setActivityOpen(false); setProfileOpen(false) }}><Plus size={14}/> Quick add</button>
             {quickAddOpen && <div className="admin-popover admin-quick-menu"><strong>Quick add</strong>
-              <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/content'); window.setTimeout(() => document.querySelector('.publish-panel')?.scrollIntoView({ behavior: 'smooth' }), 100) }}><Film size={14}/> Movie or series</button>
-              <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/series') }}><ListVideo size={14}/> Season or episode</button>
-              <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/media') }}><Upload size={14}/> Media asset</button>
-              <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/homepage') }}><Activity size={14}/> Homepage row</button>
-              <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/plans') }}><Tags size={14}/> Subscription plan</button>
+              {can('catalog.write') && <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/content'); window.setTimeout(() => document.querySelector('.publish-panel')?.scrollIntoView({ behavior: 'smooth' }), 100) }}><Film size={14}/> Movie or series</button>}
+              {can('catalog.write') && <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/series') }}><ListVideo size={14}/> Season or episode</button>}
+              {can('media.manage') && <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/media') }}><Upload size={14}/> Media asset</button>}
+              {can('homepage.manage') && <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/homepage') }}><Activity size={14}/> Homepage row</button>}
+              {can('monetization.manage') && <button type="button" onClick={() => { setQuickAddOpen(false); navigate('/admin/plans') }}><Tags size={14}/> Subscription plan</button>}
             </div>}
-          </div>
+          </div>}
           {busy && videoFile && <span className="admin-upload-status" role="status">Video upload · {uploadProgress}%</span>}
-          <div className="admin-menu-wrap">
+          {can('audit.read') && <div className="admin-menu-wrap">
             <button type="button" className="admin-icon-action" aria-label="Recent admin activity" aria-expanded={activityOpen} onClick={() => { setActivityOpen((open) => !open); setQuickAddOpen(false); setProfileOpen(false) }}><Bell size={16}/>{auditLogs.length > 0 && <i/>}</button>
             {activityOpen && <div className="admin-popover admin-activity-menu"><div className="admin-popover-heading"><strong>Recent admin activity</strong><NavLink to="/admin/audit" onClick={() => setActivityOpen(false)}>View log</NavLink></div>
               {auditLogs.slice(0, 8).map((entry) => <article className="admin-activity-item" key={entry.id}><b>{entry.action.replaceAll('.', ' ')}</b><span>{entry.target_type}{entry.target_id ? ` · ${entry.target_id}` : ''}</span><small>{entry.actor_name || entry.actor_email || 'Administrator'} · {dateTime(entry.created_at)}</small></article>)}
               {!auditLogs.length && <p className="admin-popover-empty">No admin activity has been recorded yet.</p>}
             </div>}
-          </div>
+          </div>}
           <button type="button" className="admin-icon-action" aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`} onClick={() => setTheme((current) => current === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? <Sun size={16}/> : <Moon size={16}/>}</button>
           <div className="admin-menu-wrap">
             <button type="button" className="admin-profile-trigger" aria-expanded={profileOpen} onClick={() => { setProfileOpen((open) => !open); setQuickAddOpen(false); setActivityOpen(false) }}><span className="admin-profile-avatar"><UserRound size={15}/></span><span>{user.name || user.email}</span><ChevronDown size={13}/></button>
-            {profileOpen && <div className="admin-popover admin-profile-menu"><strong>{user.name || 'Administrator'}</strong><small>{user.email}</small><span className="admin-profile-role">{role}</span><Link to="/" onClick={() => setProfileOpen(false)}><ExternalLink size={14}/> Open public site</Link><Link to="/admin/audit" onClick={() => setProfileOpen(false)}><Clock3 size={14}/> Admin activity</Link></div>}
+            {profileOpen && <div className="admin-popover admin-profile-menu"><strong>{user.name || 'Administrator'}</strong><small>{user.email}</small><span className="admin-profile-role">{role.replaceAll('_', ' ')}</span><Link to="/" onClick={() => setProfileOpen(false)}><ExternalLink size={14}/> Open public site</Link>{can('audit.read') && <Link to="/admin/audit" onClick={() => setProfileOpen(false)}><Clock3 size={14}/> Admin activity</Link>}</div>}
           </div>
           <button className="button button-ghost admin-refresh" onClick={load} disabled={loadingData}><RefreshCw size={15} className={loadingData ? 'spin' : ''}/> Refresh</button>
         </div>
@@ -363,7 +396,7 @@ export default function Admin() {
 
     {activeSection === 'users' && (    <section className="admin-panel" id="admin-users"><div className="panel-heading"><div><span className="muted-kicker">ACCOUNT DIRECTORY</span><h2>Users</h2><p>Account names, email, profile details, approximate location and latest session activity.</p></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('users.csv', shownUsers)}>Export CSV</button><span className="panel-badge">{users.length} accounts</span></div></div>
       <label className="admin-filter"><Search size={15}/><input value={userFilter} onChange={(event) => setUserFilter(event.target.value)} placeholder="Filter users by name, email, phone, or location"/></label>
-      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Name</th><th>Email</th><th>Registered</th><th>Sessions</th><th>Watchlist</th><th>Gender</th><th>Phone</th><th>Approx. location</th><th>Last login</th><th>Status</th><th>Action</th></tr></thead><tbody>{shownUsers.map((person) => <tr key={person.user_id}><td>{person.name || '—'}</td><td>{person.email}</td><td>{dateTime(person.created_at)}</td><td>{person.session_count}</td><td>{person.watchlist_count}</td><td>{person.gender || '—'}</td><td>{person.phone_number || '—'}</td><td>{person.location || 'Unknown'}</td><td>{dateTime(person.last_login)}</td><td><span className={`role-pill ${person.blocked ? 'blocked' : person.role}`}>{person.blocked ? 'Blocked' : person.role}</span></td><td>{person.role === 'admin' ? 'Admin' : <button className="table-action" onClick={() => setBlocked(person)}>{person.blocked ? <Unlock size={13}/> : <Ban size={13}/>} {person.blocked ? 'Unblock' : 'Block'}</button>}</td></tr>)}{!shownUsers.length && <tr><td colSpan="11">No accounts match this filter.</td></tr>}</tbody></table></div>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Name</th><th>Email</th><th>Registered</th><th>Sessions</th><th>Watchlist</th><th>Gender</th><th>Phone</th><th>Approx. location</th><th>Last login</th><th>Role</th><th>Status</th>{can('roles.manage') && <th>Role action</th>}{can('users.moderate') && <th>Account action</th>}</tr></thead><tbody>{shownUsers.map((person) => { const roleDraft = roleDrafts[person.user_id] ?? person.role; return <tr key={person.user_id}><td>{person.name || '—'}</td><td>{person.email}</td><td>{dateTime(person.created_at)}</td><td>{person.session_count}</td><td>{person.watchlist_count}</td><td>{person.gender || '—'}</td><td>{person.phone_number || '—'}</td><td>{person.location || 'Unknown'}</td><td>{dateTime(person.last_login)}</td><td>{can('roles.manage') && person.user_id !== user.id ? <select aria-label={`Role for ${person.email}`} value={roleDraft} onChange={(event) => setRoleDrafts((drafts) => ({ ...drafts, [person.user_id]: event.target.value }))}><option value="viewer">Viewer</option><option value="content_editor">Content editor</option><option value="moderator">Moderator</option><option value="admin">Admin</option><option value="super_admin">Super admin</option></select> : <span className={`role-pill ${person.role}`}>{person.role.replaceAll('_', ' ')}</span>}</td><td><span className={`role-pill ${person.blocked ? 'blocked' : 'active'}`}>{person.blocked ? 'Blocked' : 'Active'}</span></td>{can('roles.manage') && <td>{person.user_id === user.id ? 'Current account' : <button className="table-action" disabled={roleDraft === person.role} onClick={() => setUserRole(person)}>Save role</button>}</td>}{can('users.moderate') && <td>{['admin', 'super_admin'].includes(person.role) ? 'Protected' : <button className="table-action" onClick={() => setBlocked(person)}>{person.blocked ? <Unlock size={13}/> : <Ban size={13}/>} {person.blocked ? 'Unblock' : 'Block'}</button>}</td>}</tr> })}{!shownUsers.length && <tr><td colSpan={can('roles.manage') && can('users.moderate') ? 13 : can('roles.manage') || can('users.moderate') ? 12 : 11}>No accounts match this filter.</td></tr>}</tbody></table></div>
       <p className="admin-footnote">Passwords are never shown or stored in this dashboard. Account authentication remains managed by Neon.</p>
     </section>)}
 
@@ -377,10 +410,11 @@ export default function Admin() {
     </section>)}
 
     {activeSection === 'content' && (<>     <section className="admin-panel" id="admin-content"><div className="panel-heading"><div><span className="muted-kicker">DYNAMIC DROPDOWN OPTIONS</span><h2>Movie field options</h2><p>Add types, genres, and age ratings. Age ratings include a minimum age.</p></div><span className="publish-icon"><Tags size={17}/></span></div>
-      <form className="category-form" onSubmit={saveCategory}><select aria-label="Field option type" value={categoryKind} onChange={(event) => setCategoryKind(event.target.value)}><option value="type">Type</option><option value="genre">Genre</option><option value="age">Age rating</option></select><input aria-label="New category name" value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Option name" maxLength={64} required/>{categoryKind === 'age' && <label className="minimum-age-field">Min age<input aria-label="Minimum age" type="number" min="0" max="120" value={categoryMinimumAge} onChange={(event) => setCategoryMinimumAge(event.target.value)} required/></label>}<button className="button button-primary"><Plus size={14}/> Add option</button></form>
-      <div className="category-list">{categories.map((category) => <span key={`${category.kind}-${category.name}`} className="category-item"><b>{category.kind}:</b> {category.name}{category.kind === 'age' && <small>{category.minimum_age}+ minimum</small>}<small>{category.movies} titles</small><button aria-label={`Delete ${category.name}`} onClick={() => deleteCategory(category)} disabled={Number(category.movies) > 0}><Trash2 size={13}/></button></span>)}</div>
+      {can('taxonomy.manage') ? <form className="category-form" onSubmit={saveCategory}><select aria-label="Field option type" value={categoryKind} onChange={(event) => setCategoryKind(event.target.value)}><option value="type">Type</option><option value="genre">Genre</option><option value="age">Age rating</option></select><input aria-label="New category name" value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Option name" maxLength={64} required/>{categoryKind === 'age' && <label className="minimum-age-field">Min age<input aria-label="Minimum age" type="number" min="0" max="120" value={categoryMinimumAge} onChange={(event) => setCategoryMinimumAge(event.target.value)} required/></label>}<button className="button button-primary"><Plus size={14}/> Add option</button></form> : <p className="admin-footnote">Field options are managed by administrators. You can edit titles using the available options.</p>}
+      <div className="category-list">{categories.map((category) => <span key={`${category.kind}-${category.name}`} className="category-item"><b>{category.kind}:</b> {category.name}{category.kind === 'age' && <small>{category.minimum_age}+ minimum</small>}<small>{category.movies} titles</small>{can('taxonomy.manage') && <button aria-label={`Delete ${category.name}`} onClick={() => deleteCategory(category)} disabled={Number(category.movies) > 0}><Trash2 size={13}/></button>}</span>)}</div>
     </section>
 
+    {(can('catalog.publish') || editingId) &&
     <section className="admin-panel publish-panel"><div className="panel-heading"><div><span className="muted-kicker">CATALOG MANAGEMENT</span><h2>{editingId ? 'Edit title' : 'Publish a movie or series'}</h2><p>New titles appear in the app catalog after publishing.</p></div><span className="publish-icon"><Plus size={18}/></span></div>
       <form className="movie-form" onSubmit={publishMovie}>
         <label className="form-span-2">Title<input value={movie.title} onChange={(e) => setMovie({ ...movie, title: e.target.value })} required maxLength={180}/></label>
@@ -399,13 +433,13 @@ export default function Admin() {
         <label>Crew<input value={movie.crewNames} onChange={(e) => setMovie({ ...movie, crewNames: e.target.value })} placeholder="Director, writers, etc."/></label>
         <div className="form-span-2"><UploadDropzone label="Video file" accept="video/*,.mp4,.webm,.mov,.m4v,.ogv" file={videoFile} currentUrl={movie.video} previewKind="video" helper="Drop a video or browse. MP4 and WebM have the widest playback support." disabled={busy} progress={busy && videoFile ? uploadProgress : null} onSelect={(file) => { setVideoFile(file); if (file) setMovie((current) => ({ ...current, video: '' })); setUploadProgress(0) }}/></div>
         <label className="form-span-2">Description<textarea rows="4" value={movie.description} onChange={(e) => setMovie({ ...movie, description: e.target.value })} maxLength={2000} required/></label>
-        <div className="form-actions form-span-2"><span>Only administrators can publish catalog updates.</span><div className="button-row">{editingId && <button type="button" className="button button-ghost" onClick={() => { setMovie(blankMovie); setEditingId(null); setPosterFile(null); setVideoFile(null) }}>Cancel</button>}<button className="button button-primary" disabled={busy}>{busy ? <><RefreshCw size={15} className="spin"/> {videoFile ? `Uploading ${uploadProgress}%` : 'Saving…'}</> : editingId ? 'Save changes' : <><Plus size={15}/> Publish title</>}</button></div></div>
+        <div className="form-actions form-span-2"><span>{can('catalog.publish') ? 'Only administrators can publish catalog updates.' : 'You can edit existing titles. Publishing new titles is restricted.'}</span><div className="button-row">{editingId && <button type="button" className="button button-ghost" onClick={() => { setMovie(blankMovie); setEditingId(null); setPosterFile(null); setVideoFile(null) }}>Cancel</button>}<button className="button button-primary" disabled={busy}>{busy ? <><RefreshCw size={15} className="spin"/> {videoFile ? `Uploading ${uploadProgress}%` : 'Saving…'}</> : editingId ? 'Save changes' : <><Plus size={15}/> Publish title</>}</button></div></div>
       </form>
-    </section>
+    </section>}
 
-    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ALL TITLES</span><h2>Catalog</h2></div><div className="button-row">{selectedMovies.length > 0 && <button type="button" className="table-action danger" disabled={busy} onClick={deleteSelectedMovies}><Trash2 size={13}/> Delete {selectedMovies.length} selected</button>}<button type="button" className="table-action" onClick={() => exportCsv('catalog.csv', visibleCatalog)}>Export CSV</button><span className="panel-badge">{visibleCatalog.length} of {catalog.length} titles</span></div></div>
+    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ALL TITLES</span><h2>Catalog</h2></div><div className="button-row">{can('catalog.delete') && selectedMovies.length > 0 && <button type="button" className="table-action danger" disabled={busy} onClick={deleteSelectedMovies}><Trash2 size={13}/> Delete {selectedMovies.length} selected</button>}<button type="button" className="table-action" onClick={() => exportCsv('catalog.csv', visibleCatalog)}>Export CSV</button><span className="panel-badge">{visibleCatalog.length} of {catalog.length} titles</span></div></div>
       <div className="catalog-toolbar"><label className="admin-filter"><Search size={15}/><input value={catalogFilter} onChange={(event) => { setCatalogFilter(event.target.value); setGlobalSearch(event.target.value) }} placeholder="Search by title, ID, genre, or year"/></label><select aria-label="Filter catalog by type" value={catalogType} onChange={(event) => setCatalogType(event.target.value)}><option>All</option>{categories.filter((item) => item.kind === 'type').map((item) => <option key={item.name}>{item.name}</option>)}</select><button className="table-action" onClick={() => setCatalogSort((value) => value === 'title' ? 'year' : value === 'year' ? 'rating' : 'title')}><ArrowUpDown size={13}/> Sort: {catalogSort}</button></div>
-      <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th><input type="checkbox" aria-label="Select all filtered titles" checked={visibleCatalog.length > 0 && visibleCatalog.every((item) => selectedMovies.includes(item.id))} onChange={(event) => setSelectedMovies(event.target.checked ? [...new Set([...selectedMovies, ...visibleCatalog.map((item) => item.id)])] : selectedMovies.filter((id) => !visibleCatalog.some((item) => item.id === id)))}/></th><th>Title</th><th>Type</th><th>Year</th><th>Category</th><th>Rating</th><th>Playback</th><th>Actions</th></tr></thead><tbody>{visibleCatalog.map((item) => <tr key={item.id}><td><input type="checkbox" aria-label={`Select ${item.title}`} checked={selectedMovies.includes(item.id)} onChange={(event) => setSelectedMovies(event.target.checked ? [...selectedMovies, item.id] : selectedMovies.filter((id) => id !== item.id))}/></td><td><span className="catalog-title-cell">{item.poster && <img src={item.poster} alt=""/>}<span>{item.title}<small>#{item.id}</small></span></span></td><td>{item.type}</td><td>{item.year}</td><td>{item.genre}</td><td>{item.rating}</td><td>{item.video ? 'Ready' : 'Missing'}</td><td><div className="button-row"><button className="table-action" onClick={() => { setMovie({ title:item.title,type:item.type,year:String(item.year),rating:String(item.rating),ageRating:item.age_rating,genre:item.genre,duration:item.duration,poster:item.poster,backdrop:item.backdrop||'',video:item.video||'',trailer:item.trailer||'',castNames:item.cast_names||'',crewNames:item.crew_names||'',description:item.description }); setEditingId(item.id); window.scrollTo({top:document.querySelector('.publish-panel')?.getBoundingClientRect().top + window.scrollY - 90,behavior:'smooth'}) }}>Edit</button><button className="table-action danger" onClick={() => deleteMovie(item)}><Trash2 size={13}/> Delete</button></div></td></tr>)}{!visibleCatalog.length && <tr><td colSpan="8">No titles match these filters.</td></tr>}</tbody></table></div>
+      <div className="admin-table-wrap"><table className="admin-table"><thead><tr>{can('catalog.delete') && <th><input type="checkbox" aria-label="Select all filtered titles" checked={visibleCatalog.length > 0 && visibleCatalog.every((item) => selectedMovies.includes(item.id))} onChange={(event) => setSelectedMovies(event.target.checked ? [...new Set([...selectedMovies, ...visibleCatalog.map((item) => item.id)])] : selectedMovies.filter((id) => !visibleCatalog.some((item) => item.id === id)))}/></th>}<th>Title</th><th>Type</th><th>Year</th><th>Category</th><th>Rating</th><th>Playback</th><th>Actions</th></tr></thead><tbody>{visibleCatalog.map((item) => <tr key={item.id}>{can('catalog.delete') && <td><input type="checkbox" aria-label={`Select ${item.title}`} checked={selectedMovies.includes(item.id)} onChange={(event) => setSelectedMovies(event.target.checked ? [...selectedMovies, item.id] : selectedMovies.filter((id) => id !== item.id))}/></td>}<td><span className="catalog-title-cell">{item.poster && <img src={item.poster} alt=""/>}<span>{item.title}<small>#{item.id}</small></span></span></td><td>{item.type}</td><td>{item.year}</td><td>{item.genre}</td><td>{item.rating}</td><td>{item.video ? 'Ready' : 'Missing'}</td><td><div className="button-row"><button className="table-action" onClick={() => { setMovie({ title:item.title,type:item.type,year:String(item.year),rating:String(item.rating),ageRating:item.age_rating,genre:item.genre,duration:item.duration,poster:item.poster,backdrop:item.backdrop||'',video:item.video||'',trailer:item.trailer||'',castNames:item.cast_names||'',crewNames:item.crew_names||'',description:item.description }); setEditingId(item.id); window.scrollTo({top:document.querySelector('.publish-panel')?.getBoundingClientRect().top + window.scrollY - 90,behavior:'smooth'}) }}>Edit</button>{can('catalog.delete') && <button className="table-action danger" onClick={() => deleteMovie(item)}><Trash2 size={13}/> Delete</button>}</div></td></tr>)}{!visibleCatalog.length && <tr><td colSpan={can('catalog.delete') ? 8 : 7}>No titles match these filters.</td></tr>}</tbody></table></div>
     </section>
  </>)}
     {activeSection === 'audit' && (    <section className="admin-panel" id="admin-audit"><div className="panel-heading"><div><span className="muted-kicker">ADMIN CHANGE HISTORY</span><h2>Audit log</h2><p>Recent content, category, and user status changes performed by admins.</p></div><div className="button-row"><button type="button" className="table-action" onClick={() => exportCsv('admin-audit.csv', auditLogs)}>Export CSV</button><span className="panel-badge">{auditLogs.length} records</span></div></div><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Record</th><th>Previous state</th><th>New state</th></tr></thead><tbody>{auditLogs.map((entry) => <tr key={entry.id}><td>{dateTime(entry.created_at)}</td><td>{entry.actor_name || entry.actor_email || entry.actor_user_id}</td><td>{entry.action}</td><td>{entry.target_type} {entry.target_id}</td><td>{entry.previous_state ? JSON.stringify(entry.previous_state) : '—'}</td><td>{entry.new_state ? JSON.stringify(entry.new_state) : '—'}</td></tr>)}{!auditLogs.length && <tr><td colSpan="6">No recorded admin changes yet.</td></tr>}</tbody></table></div></section>)}

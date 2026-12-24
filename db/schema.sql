@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS watchlist_items_movie_id_idx
 
 CREATE TABLE IF NOT EXISTS public.app_user_roles (
   user_id text PRIMARY KEY,
-  role text NOT NULL CHECK (role IN ('viewer', 'admin')) DEFAULT 'viewer',
+  role text NOT NULL CHECK (role IN ('viewer', 'admin', 'super_admin', 'content_editor', 'moderator')) DEFAULT 'viewer',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -268,6 +268,21 @@ CREATE TABLE IF NOT EXISTS public.app_role_permissions (
   permission text NOT NULL CHECK (length(trim(permission)) BETWEEN 1 AND 100),
   PRIMARY KEY (role, permission)
 );
+
+INSERT INTO public.app_role_permissions (role, permission)
+VALUES
+  ('super_admin', 'admin.access'),
+  ('content_editor', 'admin.access'),
+  ('content_editor', 'catalog.read'),
+  ('content_editor', 'catalog.write'),
+  ('content_editor', 'media.manage'),
+  ('moderator', 'admin.access'),
+  ('moderator', 'catalog.read'),
+  ('moderator', 'users.read'),
+  ('moderator', 'users.moderate'),
+  ('moderator', 'analytics.read'),
+  ('moderator', 'audit.read')
+ON CONFLICT (role, permission) DO NOTHING;
 
 ALTER TABLE public.admin_activity_logs
   ADD COLUMN IF NOT EXISTS ip_address inet;

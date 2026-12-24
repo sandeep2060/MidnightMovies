@@ -62,7 +62,53 @@ async function roleFor(userId) {
 }
 
 async function requireAdmin(userId) {
-  return (await roleFor(userId)) === 'admin'
+  return ['admin', 'super_admin'].includes(await roleFor(userId))
+}
+
+function adminPermissionFor(path, method) {
+  if (path === '/admin/role-permissions' || /^\/admin\/role-permissions\//.test(path)
+    || /^\/admin\/users\/[0-9a-f-]+\/role$/i.test(path)) return 'roles.manage'
+  if (path === '/admin/users') return method === 'GET' ? 'users.read' : 'users.moderate'
+  if (/^\/admin\/users\/[0-9a-f-]+\/(block|unblock)$/i.test(path)) return 'users.moderate'
+  if (/^\/admin\/(analytics|viewing-sessions|searches|search-insights)(\/|$)/.test(path)) return 'analytics.read'
+  if (/^\/admin\/audit-logs(\/|$)/.test(path)) return 'audit.read'
+  if (/^\/admin\/(homepage-sections)(\/|$)/.test(path)) return 'homepage.manage'
+  if (/^\/admin\/(subscription-plans|subscriptions|ad-placements)(\/|$)/.test(path)) return 'monetization.manage'
+  if (/^\/admin\/(media-assets|posters|videos|transcode-jobs)(\/|$)/.test(path)) return 'media.manage'
+  if (/^\/admin\/categories(\/|$)/.test(path)) return method === 'GET' ? 'catalog.read' : 'taxonomy.manage'
+  if (/^\/admin\/movies(\/|$)/.test(path)) {
+    if (method === 'GET') return 'catalog.read'
+    if (method === 'DELETE') return 'catalog.delete'
+    if (method === 'POST') return 'catalog.publish'
+    return 'catalog.write'
+  }
+  if (/^\/admin\/series(\/|$)/.test(path)) {
+    if (method === 'GET') return 'catalog.read'
+    if (method === 'DELETE') return 'catalog.delete'
+    return 'catalog.write'
+  }
+  return 'admin.access'
+}
+
+async function hasAdminPermission(userId, permission) {
+  const role = await roleFor(userId)
+  if (role === 'admin' || role === 'super_admin') return true
+  if (permission === 'roles.manage') return false
+  const result = await pool.query(
+    'SELECT 1 FROM public.app_role_permissions WHERE role = $1 AND permission = $2 LIMIT 1',
+    [role, permission],
+  )
+  return result.rowCount > 0
+}
+
+async function permissionsFor(userId) {
+  const role = await roleFor(userId)
+  if (role === 'admin' || role === 'super_admin') return ['*']
+  const result = await pool.query(
+    'SELECT permission FROM public.app_role_permissions WHERE role = $1 ORDER BY permission',
+    [role],
+  )
+  return result.rows.map((row) => row.permission).filter((permission) => permission !== 'roles.manage')
 }
 
 async function recordAdminAction(userId, action, targetType, targetId, previousState = null, newState = null) {
@@ -229,7 +275,7 @@ async function handle(request) {
 
   if (request.method === 'GET' && path === '/me') {
     const account = await pool.query('SELECT banned FROM neon_auth."user" WHERE id = $1::uuid', [userId])
-    return json({ userId, role: await roleFor(userId), blocked: Boolean(account.rows[0]?.banned) })
+    return json({ userId, role: await roleFor(userId), permissions: await permissionsFor(userId), blocked: Boolean(account.rows[0]?.banned) })
   }
   const accountStatus = await pool.query('SELECT banned FROM neon_auth."user" WHERE id = $1::uuid', [userId])
   if (accountStatus.rows[0]?.banned) return error('This account has been blocked by an administrator.', 403)
@@ -338,7 +384,8 @@ async function handle(request) {
   }
 
   if (path.startsWith('/admin/')) {
-    if (!(await requireAdmin(userId))) return error('Admin access required.', 403)
+    const permission = adminPermissionFor(path, request.method)
+    if (!(await hasAdminPermission(userId, permission))) return error(`Missing admin permission: ${permission}.`, 403)
   }
 
   if (request.method === 'POST' && path === '/admin/movies') {
@@ -459,13 +506,35 @@ async function handle(request) {
     return json({ users: result.rows })
   }
 
+  const userRoleMatch = path.match(/^\/admin\/users\/([0-9a-f-]+)\/role$/i)
+  if (request.method === 'PUT' && userRoleMatch) {
+    const targetId = userRoleMatch[1]
+    const nextRole = (await readJson(request))?.role
+    const allowedRoles = ['viewer', 'content_editor', 'moderator', 'admin', 'super_admin']
+    if (!allowedRoles.includes(nextRole)) return error('Choose a valid account role.')
+    if (targetId === userId) return error('You cannot change your own admin role.', 400)
+    const existing = await pool.query('SELECT role FROM public.app_user_roles WHERE user_id = $1', [targetId])
+    const previousRole = existing.rows[0]?.role || 'viewer'
+    if (['admin', 'super_admin'].includes(previousRole) && !['admin', 'super_admin'].includes(nextRole)) {
+      const privileged = await pool.query("SELECT count(*)::integer AS total FROM public.app_user_roles WHERE role IN ('admin', 'super_admin')")
+      if (Number(privileged.rows[0].total) <= 1) return error('The last full administrator cannot be demoted.', 409)
+    }
+    const result = await pool.query(`INSERT INTO public.app_user_roles (user_id, role)
+      SELECT id::text, $2 FROM neon_auth."user" WHERE id = $1::uuid
+      ON CONFLICT (user_id) DO UPDATE SET role = EXCLUDED.role, updated_at = now()
+      RETURNING user_id, role`, [targetId, nextRole])
+    if (!result.rowCount) return error('User not found.', 404)
+    await recordAdminAction(userId, 'user.role.updated', 'user', targetId, { role: previousRole }, { role: nextRole })
+    return json({ user: result.rows[0] })
+  }
+
   const blockMatch = path.match(/^\/admin\/users\/([0-9a-f-]+)\/(block|unblock)$/i)
   if (request.method === 'POST' && blockMatch) {
     const targetId = blockMatch[1]
     const shouldBlock = blockMatch[2] === 'block'
     if (targetId === userId) return error('You cannot block your own admin account.', 400)
     const targetRole = await roleFor(targetId)
-    if (targetRole === 'admin') return error('Admin accounts cannot be blocked here.', 403)
+    if (['admin', 'super_admin'].includes(targetRole)) return error('Full administrator accounts cannot be blocked here.', 403)
     const result = await pool.query(`UPDATE neon_auth."user" SET banned=$2,
         "banReason"=$3, "banExpires"=NULL WHERE id=$1::uuid RETURNING id`,
     [targetId, shouldBlock, shouldBlock ? 'Blocked by Midnight Movies administrator' : null])
@@ -722,7 +791,7 @@ async function handle(request) {
   if(adMatch&&request.method==='DELETE'){const result=await pool.query('DELETE FROM public.ad_placements WHERE id=$1 RETURNING id,name',[Number(adMatch[1])]);if(result.rowCount)await recordAdminAction(userId,'ad.placement.deleted','ad_placement',adMatch[1],result.rows[0],null);return result.rowCount?json({deleted:true}):error('Ad placement not found.',404)}
 
   if(path==='/admin/role-permissions'&&request.method==='GET'){const result=await pool.query('SELECT role,permission FROM public.app_role_permissions ORDER BY role,permission');return json({permissions:result.rows})}
-  if(path==='/admin/role-permissions'&&request.method==='POST'){const body=await readJson(request);if(!['admin','super_admin','content_editor','moderator'].includes(body?.role)||typeof body?.permission!=='string'||!body.permission.trim())return error('Enter a valid role and permission.');const result=await pool.query('INSERT INTO public.app_role_permissions(role,permission) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING *',[body.role,body.permission.trim()]);if(result.rowCount)await recordAdminAction(userId,'role.permission.created','role_permission',`${body.role}:${body.permission}`,null,result.rows[0]);return json({permission:result.rows[0]||{role:body.role,permission:body.permission.trim()}},201)}
+  if(path==='/admin/role-permissions'&&request.method==='POST'){const body=await readJson(request);if(!['content_editor','moderator'].includes(body?.role)||typeof body?.permission!=='string'||!body.permission.trim())return error('Choose an editor or moderator role and enter a permission.');const result=await pool.query('INSERT INTO public.app_role_permissions(role,permission) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING *',[body.role,body.permission.trim()]);if(result.rowCount)await recordAdminAction(userId,'role.permission.created','role_permission',`${body.role}:${body.permission}`,null,result.rows[0]);return json({permission:result.rows[0]||{role:body.role,permission:body.permission.trim()}},201)}
   const rolePermissionMatch=path.match(/^\/admin\/role-permissions\/([^/]+)\/(.+)$/)
   if(rolePermissionMatch&&request.method==='DELETE'){const role=decodeURIComponent(rolePermissionMatch[1]);const permission=decodeURIComponent(rolePermissionMatch[2]);const result=await pool.query('DELETE FROM public.app_role_permissions WHERE role=$1 AND permission=$2 RETURNING *',[role,permission]);if(result.rowCount)await recordAdminAction(userId,'role.permission.deleted','role_permission',`${role}:${permission}`,result.rows[0],null);return json({deleted:Boolean(result.rowCount)})}
 

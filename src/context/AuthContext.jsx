@@ -7,6 +7,7 @@ const AuthContext = createContext(null)
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [role, setRole] = useState('viewer')
+  const [permissions, setPermissions] = useState([])
   const [loading, setLoading] = useState(authConfigured)
 
   const refresh = useCallback(async () => {
@@ -23,17 +24,21 @@ export function AuthProvider({ children }) {
             await authClient.signOut()
             setUser(null)
             setRole('viewer')
+            setPermissions([])
             return null
           }
           setRole(profile.role || 'viewer')
+          setPermissions(Array.isArray(profile.permissions) ? profile.permissions : [])
         } catch {
           setRole('viewer')
+          setPermissions([])
         }
-      } else setRole('viewer')
+      } else { setRole('viewer'); setPermissions([]) }
       return nextUser
     } catch {
       setUser(null)
       setRole('viewer')
+      setPermissions([])
       return null
     } finally {
       setLoading(false)
@@ -41,7 +46,7 @@ export function AuthProvider({ children }) {
   }, [])
 
   useEffect(() => { refresh() }, [refresh])
-  const value = { user, role, loading, refresh, authConfigured }
+  const value = { user, role, permissions, loading, refresh, authConfigured }
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 

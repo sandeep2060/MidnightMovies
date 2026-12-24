@@ -78,7 +78,7 @@ export default function Auth() {
       if (mode === 'signup') await apiRequest('/profile', { method: 'POST', body: { gender, birthDate: normalizedBirthDate, birthCalendar, phoneNumber } })
       const nextUser = await refresh()
       const currentProfile = nextUser ? await apiRequest('/me') : null
-      navigate(currentProfile?.role === 'admin' ? '/admin' : '/', { replace: true })
+      navigate(['admin', 'super_admin', 'content_editor', 'moderator'].includes(currentProfile?.role) ? '/admin' : '/', { replace: true })
     } catch (cause) {
       setMessage(cause instanceof TypeError && /fetch/i.test(cause.message)
         ? 'Could not reach Neon Auth. Check that this app domain is trusted in Neon Auth settings and that VITE_NEON_AUTH_URL is correct.'
@@ -94,7 +94,7 @@ export default function Auth() {
       <span className="muted-kicker">ACCOUNT</span>
       <h1>Welcome back.</h1>
       <p className="auth-copy">Signed in as {user.email}. Your current role is <b>{role}</b>.</p>
-      {role === 'admin' ? <Link className="button button-primary auth-submit" to="/admin">Open admin dashboard <ArrowRight size={16}/></Link> : <Link className="button button-primary auth-submit" to="/">Go to Midnight Movies <ArrowRight size={16}/></Link>}
+      {['admin', 'super_admin', 'content_editor', 'moderator'].includes(role) ? <Link className="button button-primary auth-submit" to="/admin">Open admin dashboard <ArrowRight size={16}/></Link> : <Link className="button button-primary auth-submit" to="/">Go to Midnight Movies <ArrowRight size={16}/></Link>}
     </section>
   </main>
 

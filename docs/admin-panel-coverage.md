@@ -1,49 +1,42 @@
 # Admin panel requirements coverage
 
-This audit maps the provided OTT admin requirements to the current application. It separates working database-backed features from UI-only or provider-dependent work so the panel does not claim capabilities it cannot perform.
+This audit maps the supplied OTT CMS requirements to the existing application. The goal is to distinguish working Neon-backed operations from unfinished workflows and integrations that need a provider or additional event data.
 
-## Delivered in the first update
+## Current update
 
-- Grouped, collapsible navigation for existing routes.
-- `Ctrl+K` / `Cmd+K` command search across admin pages and catalog titles.
-- Quick-add links to the existing movie, season/episode, media, homepage, and plan forms.
-- Recent activity popover backed by the real audit log.
-- Per-admin dark/light theme preference and profile menu.
-- Active video upload progress in the admin utility bar.
+- Added role-based admin access checks in the API. Admin and super admin retain full access; content editors and moderators are restricted by explicit permission grants.
+- Added role assignment to the user directory, audit events for role changes, and protection against changing your own role or demoting the last full administrator.
+- Added additive migration `db/011_admin_rbac.sql`; existing viewer/admin rows remain valid.
+- Filtered the admin navigation, command search, quick-add actions, catalog controls, and dashboard requests by the signed-in user's permissions.
+- Content editors can read and update existing catalog entries and manage media. Creating/publishing new titles, editing global taxonomy, catalog deletion, user role changes, and monetization require full admin access unless a full admin explicitly grants that permission.
+- Expanded the earlier shell update with grouped navigation, keyboard search, quick add, audit-backed activity, upload progress, profile controls, and a persistent per-admin theme.
 
-## Existing implementation
+## Requirements coverage
 
-| Area | Current state | Evidence |
+| Requirement area | Current implementation | Remaining work |
 | --- | --- | --- |
-| Admin access | API routes under `/admin/*` require a signed-in account with the `admin` role. | `functions/api/index.js` |
-| Catalog | Movie/series create, edit, delete, category management, sorting, filtering, CSV export, and direct video upload are wired to Neon. | `src/pages/Admin.jsx`, `/admin/movies` routes |
-| Metadata | Title, type, year, rating, age rating, genre, duration, artwork URLs, playback/trailer URLs, cast, crew, and synopsis are persisted. | `db/009_movie_metadata.sql`, catalog routes |
-| Series | Seasons and episodes can be created and deleted with database-backed ordering and playback URLs. | `db/010_admin_cms.sql`, `/admin/series` routes |
-| Media | Audio, subtitle, and video rendition asset records can be added by URL and removed. | `movie_media_assets`, `/admin/media-assets` |
-| Upload | Poster upload and single-video multipart upload to object storage are implemented. Upload progress is shown during the active request. | `/admin/posters`, `/admin/videos/*` |
-| Transcoding | Jobs can be queued and statuses/output recorded. No worker or provider integration is configured, so encoding is not automatic. | `video_transcode_jobs`, `/admin/transcode-jobs` |
-| Homepage | Hero and carousel records can be created, ordered, toggled, and populated. | `homepage_sections`, `/admin/homepage-sections` |
-| Users and analytics | User directory, blocking, watch sessions, search analytics, period summaries, and CSV export use real database data. | `/admin/users`, `/admin/analytics`, `/admin/viewing-sessions`, `/admin/searches` |
-| Monetization | Subscription plans, user subscription records, and ad placements are stored and editable. No payment processor is connected. | `subscription_plans`, `user_subscriptions`, `ad_placements` |
-| Audit | Admin changes are recorded and searchable in the audit view. | `admin_activity_logs`, `/admin/audit-logs` |
+| Admin shell | Grouped collapsible navigation, utility bar, Ctrl/Cmd+K search, quick add, activity from real audit rows, current upload progress, profile menu, dark/light preference, responsive styling. | Notification inbox, mobile-specific navigation review, richer keyboard navigation, skeletons and route-level empty/error states. |
+| Dashboard | Real counts for movies, series, registered users, viewers, preview opens, active sessions, and viewing time; period filter and daily activity chart. | Comparison periods and other KPIs require source data. Revenue, bandwidth, completion, retention, devices, geography, and traffic source must not be shown until tracked or connected. |
+| Catalog | Neon-backed movie/series list, title search, type filter, sorting, CSV export, editing, deletion for permitted admins, poster/video previews and multipart upload. | Grid view, pagination, publish/draft/schedule/archive lifecycle, approval workflow, duplicate-as-draft, and multi-step editor. |
+| Metadata and artwork | Title, type, year, rating, age rating, genre, duration, poster, backdrop, playback/trailer URL, cast, crew, and synopsis are persisted. Poster and video upload dropzones are available. | Original title, alternate titles, slug, country/language, rights, SEO, external IDs, gallery assets, cropping/compression, and reviewed metadata import. |
+| RBAC and users | Backend permission checks, explicit role grants, role assignment, user directory, block/unblock, and session visibility. | MFA and IP logging for each action; moderators do not yet have a comment-review workflow because the app has no comments feature. |
+| Series | Series, seasons, and episodes are stored with numbering, ordering, descriptions, artwork, playback URLs, and release date. | Full edit/reorder/delete workflows, missing episode detection, batch upload, and episode navigation in the public player. |
+| Upload and playback | Poster upload and chunked multipart video upload to object storage with progress. The player supports direct video URLs and common embed links. | Persistent resumable/multi-file queue, speed/ETA, retry/cancel history, subtitle/audio file upload, and automatic adaptive encoding. Current transcode records have no worker/provider behind them. |
+| Homepage | Database-backed hero/carousel sections with title assignment, manual ordering, and visibility controls. | Drag-and-drop builder, banner library, ranking automation, and recommendation/search tuning. |
+| Monetization | Subscription plan and assignment records and ad placement configuration are stored in Neon. | Payment processor and ad-serving integrations; the current records do not charge users or serve ads. |
+| Storage and protection | S3-compatible object storage is used for uploaded posters and videos. | CDN setup, private/signed playback URLs, hotlink protection, DRM, and storage/bandwidth metrics. |
+| Audit and analytics | Admin changes, viewing sessions, title opens, and search activity are database-backed and exportable. | Audit IP values are not currently written by the API; analytics need additional event collection for richer reports. |
 
-## Gaps to close
+## Migration and deployment
 
-1. **Admin shell:** Sidebar links are flat. There is no keyboard command search, quick-add menu, activity notification popover, upload queue indicator, profile menu, or theme switch.
-2. **Content lifecycle:** Content has no draft, scheduled, archived, approval, or publication-status fields. The editor is a single form, not a multi-step workflow. SEO, external IDs, original language/country, and rights fields are absent.
-3. **Series workflow:** Seasons and episodes do not have full edit/reorder/publish flows, and the public player does not yet provide series episode navigation.
-4. **RBAC:** `app_role_permissions` stores permission strings, but the API does not enforce them. `app_user_roles` only accepts `viewer` and `admin`; user role assignment is unavailable.
-5. **Upload processing:** Uploading is single-file and does not resume after a page restart. There is no persistent queue, multi-file batch, retry action, speed/ETA, or automatic transcoding worker. Audio and subtitle uploads currently accept URLs rather than files.
-6. **Analytics:** The current measures are title opens, viewer sessions, watch time, and search activity. Revenue, bandwidth, completion, traffic source, and device metrics have no source tables or provider integration and must not be fabricated.
-7. **Integrations:** TMDB/IMDb lookup, CDN usage, payment processing, DRM, and transcoding require configured providers and server-side credentials before they can be presented as working features.
+`db/011_admin_rbac.sql` was applied and verified on the temporary Neon branch `admin-rbac-review`. The original local Neon pointer is restored to `production`; production data has not been changed. Apply the same migration to production before deploying the updated API, because the API now reads the new role grants and accepts the added staff roles. Deploy the API and frontend together.
 
-## Implementation order
+## Recommended sequence
 
-1. Admin shell improvements using existing routes and real audit/upload state.
-2. RBAC assignment and enforcement, with an additive migration that preserves existing role rows.
-3. Content lifecycle and editor fields, backed by a new migration and real API validation.
-4. Series editing and public episode playback.
-5. Persistent upload jobs and provider-backed transcoding, after a provider and credential path are selected.
-6. Additional analytics only after the relevant events or provider data are collected.
+1. Apply and verify the RBAC migration on a non-production Neon branch, then deploy the API and admin UI.
+2. Add content lifecycle fields and an approval/editor workflow so editors can save drafts without publishing directly.
+3. Complete season/episode editing and public series playback navigation.
+4. Select a licensed transcoding provider and implement persistent uploads plus background job callbacks.
+5. Add analytics only as the corresponding events or provider reports become available.
 
-The original specification ends partway through the adaptive-resolution list. This audit covers the requirements present in the supplied text.
+The supplied specification ends partway through the list of adaptive streaming resolutions. This audit covers the complete visible requirements and leaves unprovided text unspecified.
