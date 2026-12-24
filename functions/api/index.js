@@ -135,6 +135,20 @@ function validMediaUrl(value) {
   try { return ['http:', 'https:'].includes(new URL(value).protocol) } catch { return false }
 }
 
+function validPlaybackUrl(value) {
+  try {
+    const url = new URL(value)
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false
+    const host = url.hostname.replace(/^www\./, '').toLowerCase()
+    if (host === 'youtu.be') return Boolean(url.pathname.split('/').filter(Boolean)[0])
+    if (['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'].includes(host)) {
+      return Boolean(url.pathname === '/watch' ? url.searchParams.get('v') : url.pathname.match(/\/(?:embed|shorts|live)\/([^/]+)/)?.[1])
+    }
+    if (host === 'vimeo.com' || host === 'player.vimeo.com') return Boolean(url.pathname.match(/\/(?:video\/)?(\d+)(?:\/|$)/)?.[1])
+    return /\.(mp4|m4v|webm|ogv|ogg|mov|m3u8)$/i.test(url.pathname)
+  } catch { return false }
+}
+
 async function prepareMovieInput(body, defaultStatus = 'published') {
   const contentStatus = body?.contentStatus ?? defaultStatus
   if (!['draft', 'published', 'scheduled', 'archived'].includes(contentStatus)) return { error: 'Choose a valid content status.' }
@@ -177,6 +191,7 @@ async function prepareMovieInput(body, defaultStatus = 'published') {
   if (missing.length) return { error: `Complete the required fields: ${missing.join(', ')}.` }
   if (contentStatus === 'scheduled' && (!scheduledFor || new Date(scheduledFor) <= new Date())) return { error: 'Choose a future date and time for scheduled publication.' }
   if (!validMediaUrl(video) || !validMediaUrl(trailer) || !validMediaUrl(poster) || !validMediaUrl(backdrop)) return { error: 'Artwork, playback, trailer, and backdrop links must use http or https.' }
+  if (video && !validPlaybackUrl(video)) return { error: 'Use a direct MP4, WebM, MOV, OGV, or HLS link, or an official YouTube/Vimeo link. Web pages are not supported as playback sources.' }
 
   const categories = await resolveMovieCategories(rawType, rawGenre, rawAgeRating)
   const missingCategories = [
@@ -485,6 +500,7 @@ async function handle(request) {
     const missing = [!title && 'title', (!Number.isInteger(year) || year < 1888 || year > 2200) && 'release year', (!String(body?.rating ?? '').trim() || !Number.isFinite(rating) || rating < 0 || rating > 10) && 'rating', !genre && 'genre', !duration && 'duration', !poster && 'poster', !description && 'description', !video && 'playback source'].filter(Boolean)
     if (missing.length) return error(`Complete the required fields: ${missing.join(', ')}.`)
     if (!validMediaUrl(video) || !validMediaUrl(trailer) || (body.backdrop && !validMediaUrl(body.backdrop))) return error('Playback, trailer, and backdrop links must use http or https.')
+    if (!validPlaybackUrl(video)) return error('Use a direct MP4, WebM, MOV, OGV, or HLS link, or an official YouTube/Vimeo link. Web pages are not supported as playback sources.')
     const categoryValues = await resolveMovieCategories(type, genre, ageRating)
     const missingCategories = [!categoryValues.type_name && 'type', !categoryValues.genre_name && 'genre', !categoryValues.age_name && 'age rating'].filter(Boolean)
     if (missingCategories.length) return error(`Neon could not match the selected ${missingCategories.join(', ')}. Received type “${String(type ?? '')}”, genre “${genre}”, age rating “${String(ageRating ?? '')}”. Refresh the options and retry.`)
@@ -545,6 +561,7 @@ async function handle(request) {
     const missing = [!title && 'title', (!Number.isInteger(year) || year < 1888 || year > 2200) && 'release year', (!String(body?.rating ?? '').trim() || !Number.isFinite(rating) || rating < 0 || rating > 10) && 'rating', !genre && 'genre', !duration && 'duration', !poster && 'poster', !description && 'description', !video && 'playback source'].filter(Boolean)
     if (missing.length) return error(`Complete the required fields: ${missing.join(', ')}.`)
     if (!validMediaUrl(video) || !validMediaUrl(trailer) || (body.backdrop && !validMediaUrl(body.backdrop))) return error('Playback, trailer, and backdrop links must use http or https.')
+    if (video && !validPlaybackUrl(video)) return error('Use a direct MP4, WebM, MOV, OGV, or HLS link, or an official YouTube/Vimeo link. Web pages are not supported as playback sources.')
     const categoryValues = await resolveMovieCategories(type, genre, ageRating)
     const missingCategories = [!categoryValues.type_name && 'type', !categoryValues.genre_name && 'genre', !categoryValues.age_name && 'age rating'].filter(Boolean)
     if (missingCategories.length) return error(`Neon could not match the selected ${missingCategories.join(', ')}. Received type “${String(type ?? '')}”, genre “${genre}”, age rating “${String(ageRating ?? '')}”. Refresh the options and retry.`)
