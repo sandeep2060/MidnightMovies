@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Routes, Route } from 'react-router-dom'
 import Navbar from './components/Navbar'
 import Home from './pages/Home'
@@ -9,28 +9,62 @@ import Auth from './pages/Auth'
 import Admin from './pages/Admin'
 import { apiRequest } from './lib/api'
 import { useAuth } from './context/AuthContext'
+import { readCache, writeCache } from './lib/cache'
 
 export default function App() {
-  const { user } = useAuth()
-  const [movies, setMovies] = useState([])
-  const [catalogLoading, setCatalogLoading] = useState(true)
-  const [categories, setCategories] = useState([])
+  const { user, loading: authLoading } = useAuth()
+  const [catalog, setCatalog] = useState(() => {
+    const cached = readCache('catalog:public')
+    return Array.isArray(cached?.movies) && Array.isArray(cached?.categories)
+      ? { scope: 'public', movies: cached.movies, categories: cached.categories, loading: false }
+      : { scope: 'public', movies: [], categories: [], loading: true }
+  })
+  const scope = user?.id || 'public'
+  const currentCatalog = useMemo(() => {
+    if (catalog.scope === scope) return catalog
+    const cached = readCache(`catalog:${scope}`)
+    return Array.isArray(cached?.movies) && Array.isArray(cached?.categories)
+      ? { scope, movies: cached.movies, categories: cached.categories, loading: false }
+      : { scope, movies: [], categories: [], loading: true }
+  }, [catalog, scope])
+  const { movies, categories } = currentCatalog
+  const catalogLoading = authLoading || currentCatalog.loading
   const [savedIds, setSavedIds] = useState(() => {
     try { return JSON.parse(localStorage.getItem('midnightmovies-list') || '[]') } catch { return [] }
   })
   useEffect(() => {
+    if (authLoading) return undefined
+    let active = true
+    const nextScope = user?.id || 'public'
+    const cacheKey = `catalog:${nextScope}`
+    const cached = readCache(cacheKey)
+    const hasCachedCatalog = Array.isArray(cached?.movies) && Array.isArray(cached?.categories)
+    setCatalog(hasCachedCatalog
+      ? { scope: nextScope, movies: cached.movies, categories: cached.categories, loading: false }
+      : { scope: nextScope, movies: [], categories: [], loading: true })
+    let requestSerial = 0
     const loadMovies = async () => {
+      const requestId = ++requestSerial
       try {
-        const result = await apiRequest('/movies', { auth: false })
-        if (Array.isArray(result.movies)) setMovies(result.movies)
-        if (Array.isArray(result.categories)) setCategories(result.categories)
-      } catch { /* Keep the local starter catalog available while Neon is being configured. */ }
-      finally { setCatalogLoading(false) }
+        const result = await apiRequest('/movies', { auth: 'optional' })
+        if (!active || requestId !== requestSerial) return
+        const nextCatalog = {
+          scope: nextScope,
+          movies: Array.isArray(result.movies) ? result.movies : [],
+          categories: Array.isArray(result.categories) ? result.categories : [],
+          loading: false,
+        }
+        setCatalog(nextCatalog)
+        writeCache(cacheKey, { movies: nextCatalog.movies, categories: nextCatalog.categories })
+      } catch { /* Keep the cached catalog visible when the refresh request fails. */ }
+      finally {
+        if (active && requestId === requestSerial) setCatalog((current) => current.scope === nextScope ? { ...current, loading: false } : current)
+      }
     }
     loadMovies()
     window.addEventListener('movies-updated', loadMovies)
-    return () => window.removeEventListener('movies-updated', loadMovies)
-  }, [])
+    return () => { active = false; window.removeEventListener('movies-updated', loadMovies) }
+  }, [authLoading, user?.id])
   useEffect(() => {
     if (user) {
       apiRequest('/watchlist').then((result) => setSavedIds(result.movies.map((item) => item.id))).catch(() => {})

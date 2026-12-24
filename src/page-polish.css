@@ -1,0 +1,56 @@
+.hero-loading {
+  background: radial-gradient(ellipse at 75% 28%, #202027 0, transparent 48%), linear-gradient(105deg, #111115, #0b0b0e 65%);
+  overflow: hidden;
+}
+
+.hero-loading-copy {
+  position: relative;
+  display: grid;
+  gap: 13px;
+  width: min(100%, 510px);
+  padding: 0 0 10px;
+}
+
+.hero-loading-copy span,
+.hero-loading-copy b,
+.hero-loading-copy i,
+.hero-loading-copy em {
+  display: block;
+  border-radius: 5px;
+  background: #1c1c23;
+}
+
+.hero-loading-copy span { width: 118px; height: 10px; }
+.hero-loading-copy b { width: min(90%, 430px); height: clamp(38px, 5.5vw, 68px); margin: 5px 0; }
+.hero-loading-copy i { width: 52%; height: 9px; }
+.hero-loading-copy i:nth-of-type(2) { width: 76%; height: 34px; }
+.hero-loading-copy em { width: 178px; height: 42px; margin-top: 7px; }
+
+.hero-loading-copy > * {
+  background-image: linear-gradient(100deg, #17171c 25%, #1d1d24 43%, #17171c 62%);
+  background-size: 220% 100%;
+  animation: movie-shimmer 2.3s ease-in-out infinite;
+}
+
+.home-loading-rows { padding-top: 26px; }
+.results-tools { display: flex; align-items: center; gap: 14px; }
+.clear-filters { border: 0; background: transparent; color: #a9a9b2; font-size: 10px; cursor: pointer; padding: 5px; }
+.clear-filters:hover { color: #fff; }
+.filter-chip:focus-visible,
+.genre-chip:focus-visible,
+.clear-filters:focus-visible { outline: 2px solid #f2f2f2; outline-offset: 2px; }
+.inner-page { animation: page-enter .16s ease-out both; }
+
+@keyframes page-enter {
+  from { opacity: .985; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.shimmer {
+  background-image: linear-gradient(100deg, #17171c 25%, #1d1d24 43%, #17171c 62%);
+  animation-duration: 2.3s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-loading-copy > *, .inner-page { animation: none; }
+}
