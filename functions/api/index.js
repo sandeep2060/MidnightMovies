@@ -232,7 +232,7 @@ async function handle(request) {
     const isAdmin = userId ? await requireAdmin(userId) : false
     const [result, filterResult] = await Promise.all([pool.query(`SELECT ${movieFields()} FROM public.movies m
       LEFT JOIN public.movie_categories agecat ON agecat.name = m.age_rating AND agecat.kind = 'age'
-      WHERE ${publicTitlePredicate} AND ($2::boolean OR COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
+      WHERE ${publicTitlePredicate} AND ($1::text IS NULL OR $2::boolean OR COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
         WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
       )) ORDER BY m.id`, [userId, isAdmin]), pool.query('SELECT name, kind, minimum_age FROM public.movie_categories ORDER BY kind, lower(name)')])
@@ -246,7 +246,7 @@ async function handle(request) {
         COALESCE(json_agg(json_build_object('id',m.id,'title',m.title,'type',m.type,'year',m.year,
           'rating',m.rating::text,'age_rating',m.age_rating,'genre',m.genre,'duration',m.duration,
           'poster',m.poster_url,'backdrop',m.backdrop_url,'video',m.video_url,'description',m.description))
-          FILTER (WHERE m.id IS NOT NULL AND (m.content_status = 'published' OR (m.content_status = 'scheduled' AND m.scheduled_for <= now())) AND ($2::boolean OR COALESCE(agecat.minimum_age,0)=0 OR EXISTS (
+          FILTER (WHERE m.id IS NOT NULL AND (m.content_status = 'published' OR (m.content_status = 'scheduled' AND m.scheduled_for <= now())) AND ($1::text IS NULL OR $2::boolean OR COALESCE(agecat.minimum_age,0)=0 OR EXISTS (
             SELECT 1 FROM public.app_user_profiles p WHERE p.user_id=$1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
           ))), '[]'::json) AS movies
       FROM public.homepage_sections h LEFT JOIN public.homepage_section_movies hm ON hm.section_id=h.id
@@ -301,7 +301,7 @@ async function handle(request) {
       LEFT JOIN searched q ON q.movie_id=m.id LEFT JOIN preference p ON p.genre=m.genre
       LEFT JOIN unfinished u ON u.movie_id=m.id
       LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
-      WHERE ${publicTitlePredicate} AND ($2::boolean OR coalesce(agecat.minimum_age,0)=0 OR EXISTS (
+      WHERE ${publicTitlePredicate} AND ($1::text IS NULL OR $2::boolean OR coalesce(agecat.minimum_age,0)=0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles ap WHERE ap.user_id=$1
           AND ap.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
       ))`, [userId,isAdmin])

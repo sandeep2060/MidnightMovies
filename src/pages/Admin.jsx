@@ -6,7 +6,8 @@ import { useAuth } from '../context/AuthContext'
 import AdminCmsSection from './AdminCmsSection'
 import UploadDropzone from '../components/UploadDropzone'
 
-const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', video: '', trailer: '', castNames: '', crewNames: '', description: '', contentStatus: 'draft', scheduledFor: '' }
+const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', video: '', trailer: '', castNames: '', crewNames: '', description: '', contentStatus: 'published', scheduledFor: '' }
+const newMovieDraft = (canPublish) => ({ ...blankMovie, contentStatus: canPublish ? 'published' : 'draft' })
 const matchingCategory = (value, categories) => categories.find((category) => category.toLowerCase() === String(value || '').trim().toLowerCase()) || ''
 const adminNavGroups = [
   { key: 'main', label: 'Main', items: [{ key: 'overview', label: 'Dashboard', to: '/admin', icon: Activity, permission: 'analytics.read' }] },
@@ -100,7 +101,7 @@ export default function Admin() {
   })
   const commandInputRef = useRef(null)
   const [period, setPeriod] = useState('30d')
-  const [movie, setMovie] = useState(blankMovie)
+  const [movie, setMovie] = useState(() => newMovieDraft(can('catalog.publish')))
   const [editingId, setEditingId] = useState(null)
   const [categoryName, setCategoryName] = useState('')
   const [categoryKind, setCategoryKind] = useState('genre')
@@ -237,7 +238,7 @@ export default function Admin() {
         ? await apiRequest(`/admin/movies/${editingId}`, { method: 'PUT', body })
         : await apiRequest('/admin/movies', { method: 'POST', body })
       setNotice(saved.movie.content_status === 'published' ? `${saved.movie.title} is published in the catalog.` : `${saved.movie.title} was saved as ${saved.movie.content_status}.`)
-      setMovie(blankMovie); setEditingId(null); setPosterFile(null); setVideoFile(null); setUploadProgress(0)
+      setMovie(newMovieDraft(can('catalog.publish'))); setEditingId(null); setPosterFile(null); setVideoFile(null); setUploadProgress(0)
       window.dispatchEvent(new Event('movies-updated'))
       await load()
     } catch (cause) { setError(cause.message || 'Could not save this title.') }
@@ -447,7 +448,7 @@ export default function Admin() {
         <label>Crew<input value={movie.crewNames} onChange={(e) => setMovie({ ...movie, crewNames: e.target.value })} placeholder="Director, writers, etc."/></label>
         <div className="form-span-2"><UploadDropzone label="Video file" accept="video/*,.mp4,.webm,.mov,.m4v,.ogv" file={videoFile} currentUrl={movie.video} previewKind="video" helper="Drop a video or browse. MP4 and WebM have the widest playback support." disabled={busy} progress={busy && videoFile ? uploadProgress : null} onSelect={(file) => { setVideoFile(file); if (file) setMovie((current) => ({ ...current, video: '' })); setUploadProgress(0) }}/></div>
         <label className="form-span-2">Description<textarea rows="4" value={movie.description || ''} onChange={(e) => setMovie({ ...movie, description: e.target.value })} maxLength={2000} required={requiresPublicMetadata}/></label>
-        <div className="form-actions form-span-2"><span>{can('catalog.publish') ? 'Drafts stay private. Scheduled titles appear after their release time.' : 'You can create and edit drafts. Only administrators can publish or schedule titles.'}</span><div className="button-row">{editingId && <button type="button" className="button button-ghost" onClick={() => { setMovie(blankMovie); setEditingId(null); setPosterFile(null); setVideoFile(null) }}>Cancel</button>}<button className="button button-primary" disabled={busy}>{busy ? <><RefreshCw size={15} className="spin"/> {videoFile ? `Uploading ${uploadProgress}%` : 'Saving…'}</> : movie.contentStatus === 'draft' ? 'Save draft' : movie.contentStatus === 'scheduled' ? 'Schedule title' : movie.contentStatus === 'archived' ? 'Save archived title' : editingId ? 'Save changes' : <><Plus size={15}/> Publish title</>}</button></div></div>
+        <div className="form-actions form-span-2"><span>{can('catalog.publish') ? 'Published titles appear for guests immediately. Drafts stay private; scheduled titles appear after their release time.' : 'You can create and edit drafts. Only administrators can publish or schedule titles.'}</span><div className="button-row">{editingId && <button type="button" className="button button-ghost" onClick={() => { setMovie(newMovieDraft(can('catalog.publish'))); setEditingId(null); setPosterFile(null); setVideoFile(null) }}>Cancel</button>}<button className="button button-primary" disabled={busy}>{busy ? <><RefreshCw size={15} className="spin"/> {videoFile ? `Uploading ${uploadProgress}%` : 'Saving…'}</> : movie.contentStatus === 'draft' ? 'Save draft' : movie.contentStatus === 'scheduled' ? 'Schedule title' : movie.contentStatus === 'archived' ? 'Save archived title' : editingId ? 'Save changes' : <><Plus size={15}/> Publish title</>}</button></div></div>
       </form>
     </section>}
 

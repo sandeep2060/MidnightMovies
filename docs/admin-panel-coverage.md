@@ -9,6 +9,7 @@ This audit maps the supplied OTT CMS requirements to the existing application. T
 - Added additive migration `db/011_admin_rbac.sql`; existing viewer/admin rows remain valid.
 - Added content lifecycle fields for draft, published, scheduled, and archived titles. Public catalog, homepage, recommendations, watchlist, and watch-session access now filter out drafts and archives.
 - Draft saves can omit release metadata and playback assets; scheduled and published titles still require complete, validated details.
+- Admin-created titles default to published; content editors still default to private drafts. Guests can browse and play published titles without an account, while signed-in profiles keep their age-rating filter.
 - Filtered the admin navigation, command search, quick-add actions, catalog controls, and dashboard requests by the signed-in user's permissions.
 - Content editors can create and edit drafts, update existing catalog entries, and manage media. Publishing, scheduling, archiving, editing global taxonomy, catalog deletion, user role changes, and monetization require full admin access unless a full admin explicitly grants that permission.
 - Expanded the earlier shell update with grouped navigation, keyboard search, quick add, audit-backed activity, upload progress, profile controls, and a persistent per-admin theme.
@@ -23,7 +24,7 @@ This audit maps the supplied OTT CMS requirements to the existing application. T
 | Metadata and artwork | Title, type, year, rating, age rating, genre, duration, poster, backdrop, playback/trailer URL, cast, crew, and synopsis are persisted. Poster and video upload dropzones are available. | Original title, alternate titles, slug, country/language, rights, SEO, external IDs, gallery assets, cropping/compression, and reviewed metadata import. |
 | RBAC and users | Backend permission checks, explicit role grants, role assignment, user directory, block/unblock, and session visibility. | MFA and IP logging for each action; moderators do not yet have a comment-review workflow because the app has no comments feature. |
 | Series | Series, seasons, and episodes are stored with numbering, ordering, descriptions, artwork, playback URLs, and release date. | Full edit/reorder/delete workflows, missing episode detection, batch upload, and episode navigation in the public player. |
-| Upload and playback | Poster upload and chunked multipart video upload to object storage with progress. The player supports direct video URLs and common embed links. | Persistent resumable/multi-file queue, speed/ETA, retry/cancel history, subtitle/audio file upload, and automatic adaptive encoding. Current transcode records have no worker/provider behind them. |
+| Upload and playback | Poster upload and chunked multipart video upload to object storage with progress. Guests can play published titles from direct video URLs and common embed links. | Persistent resumable/multi-file queue, speed/ETA, retry/cancel history, subtitle/audio file upload, and automatic adaptive encoding. Current transcode records have no worker/provider behind them. |
 | Homepage | Database-backed hero/carousel sections with title assignment, manual ordering, and visibility controls. | Drag-and-drop builder, banner library, ranking automation, and recommendation/search tuning. |
 | Monetization | Subscription plan and assignment records and ad placement configuration are stored in Neon. | Payment processor and ad-serving integrations; the current records do not charge users or serve ads. |
 | Storage and protection | S3-compatible object storage is used for uploaded posters and videos. | CDN setup, private/signed playback URLs, hotlink protection, DRM, and storage/bandwidth metrics. |
@@ -31,7 +32,7 @@ This audit maps the supplied OTT CMS requirements to the existing application. T
 
 ## Migration and deployment
 
-`db/011_admin_rbac.sql` was applied to production after validation on the temporary Neon branch `admin-rbac-review`; the updated API was deployed and the frontend commit was pushed. `db/012_content_lifecycle.sql` was validated on the same review branch, then applied to production while preserving all existing titles as published. The lifecycle-aware API is deployed; the matching UI change is included in this rollout.
+`db/011_admin_rbac.sql` was applied to production after validation on the temporary Neon branch `admin-rbac-review`; the updated API was deployed and the frontend commit was pushed. `db/012_content_lifecycle.sql` was validated on the same review branch, then applied to production while preserving all existing titles as published. The lifecycle-aware API is deployed; subsequent lifecycle UI changes are committed locally and still need a production deployment.
 
 ## Recommended sequence
 
