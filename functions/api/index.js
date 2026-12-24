@@ -130,6 +130,19 @@ function movieFields() {
 
 const publicTitlePredicate = `(m.content_status = 'published' OR (m.content_status = 'scheduled' AND m.scheduled_for <= now()))`
 
+function playbackMinimumAgeSql(movieAlias = 'm') {
+  return `GREATEST(COALESCE(agecat.minimum_age, 0), CASE WHEN lower(trim(COALESCE(${movieAlias}.age_rating, ''))) IN ('adult', '18+', 'nc-17') THEN 18 ELSE 0 END)`
+}
+
+function playbackRestrictionSql(movieAlias = 'm', userParameter = '$1') {
+  const minimumAge = playbackMinimumAgeSql(movieAlias)
+  return `(${minimumAge} >= 18 AND NOT (${userParameter}::text IS NOT NULL AND EXISTS (
+    SELECT 1 FROM public.app_user_profiles adult_profile
+    WHERE adult_profile.user_id = ${userParameter}
+      AND adult_profile.birth_date <= CURRENT_DATE - make_interval(years => ${minimumAge})
+  )))`
+}
+
 function validMediaUrl(value) {
   if (!value) return true
   try { return ['http:', 'https:'].includes(new URL(value).protocol) } catch { return false }
@@ -244,36 +257,34 @@ async function handle(request) {
 
   if (request.method === 'GET' && path === '/movies') {
     const userId = jwks ? await getUser(request) : null
-    const isAdmin = userId ? await requireAdmin(userId) : false
-    const [result, filterResult] = await Promise.all([pool.query(`SELECT ${movieFields()} FROM public.movies m
+    const playbackRestricted = playbackRestrictionSql()
+    const publicFields = movieFields().replace('video_url AS video', `CASE WHEN ${playbackRestricted} THEN NULL ELSE m.video_url END AS video`)
+    const [result, filterResult] = await Promise.all([pool.query(`SELECT ${publicFields}, ${playbackRestricted} AS playback_restricted FROM public.movies m
       LEFT JOIN public.movie_categories agecat ON agecat.name = m.age_rating AND agecat.kind = 'age'
-      WHERE ${publicTitlePredicate} AND ($1::text IS NULL OR $2::boolean OR COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
-        SELECT 1 FROM public.app_user_profiles p
-        WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
-      )) ORDER BY m.id`, [userId, isAdmin]), pool.query('SELECT name, kind, minimum_age FROM public.movie_categories ORDER BY kind, lower(name)')])
+      WHERE ${publicTitlePredicate} ORDER BY m.id`, [userId]), pool.query('SELECT name, kind, minimum_age FROM public.movie_categories ORDER BY kind, lower(name)')])
     return json({ movies: result.rows, categories: filterResult.rows })
   }
 
   if (request.method === 'GET' && path === '/homepage-sections') {
     const viewerId = jwks ? await getUser(request) : null
-    const isAdmin = viewerId ? await requireAdmin(viewerId) : false
+    const playbackRestricted = playbackRestrictionSql('m')
     const result = await pool.query(`SELECT h.id, h.slug, h.title, h.section_type, h.sort_order,
         COALESCE(json_agg(json_build_object('id',m.id,'title',m.title,'type',m.type,'year',m.year,
           'rating',m.rating::text,'age_rating',m.age_rating,'genre',m.genre,'duration',m.duration,
-          'poster',m.poster_url,'backdrop',m.backdrop_url,'video',m.video_url,'description',m.description))
-          FILTER (WHERE m.id IS NOT NULL AND (m.content_status = 'published' OR (m.content_status = 'scheduled' AND m.scheduled_for <= now())) AND ($1::text IS NULL OR $2::boolean OR COALESCE(agecat.minimum_age,0)=0 OR EXISTS (
-            SELECT 1 FROM public.app_user_profiles p WHERE p.user_id=$1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
-          ))), '[]'::json) AS movies
+          'poster',m.poster_url,'backdrop',m.backdrop_url,'video',CASE WHEN ${playbackRestricted} THEN NULL ELSE m.video_url END,'playback_restricted',${playbackRestricted},'description',m.description))
+          FILTER (WHERE m.id IS NOT NULL AND (m.content_status = 'published' OR (m.content_status = 'scheduled' AND m.scheduled_for <= now()))), '[]'::json) AS movies
       FROM public.homepage_sections h LEFT JOIN public.homepage_section_movies hm ON hm.section_id=h.id
       LEFT JOIN public.movies m ON m.id=hm.movie_id
       LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
-      WHERE h.is_active=true GROUP BY h.id ORDER BY h.sort_order,h.id`, [viewerId,isAdmin])
+      WHERE h.is_active=true GROUP BY h.id ORDER BY h.sort_order,h.id`, [viewerId])
     return json({ sections: result.rows })
   }
 
   if (request.method === 'GET' && path === '/home-feed') {
     const userId = jwks ? await getUser(request) : null
-    const isAdmin = userId ? await requireAdmin(userId) : false
+    const playbackRestricted = playbackRestrictionSql('m')
+    const publicFields = `m.${movieFields().replaceAll(', ', ', m.')}`
+      .replace('m.video_url AS video', `CASE WHEN ${playbackRestricted} THEN NULL ELSE m.video_url END AS video`)
     const result = await pool.query(`WITH profile AS (
         SELECT city, country FROM public.app_user_profiles WHERE user_id=$1
       ), activity AS (
@@ -305,7 +316,7 @@ async function handle(request) {
         WHERE user_id=$1 AND ended_at IS NULL AND last_seen_at >= now()-interval '30 days'
         ORDER BY movie_id, last_seen_at DESC
       )
-      SELECT m.${movieFields().replaceAll(', ', ', m.')}, coalesce(a.views_24h,0) AS views_24h, coalesce(a.views_7d,0) AS views_7d,
+      SELECT ${publicFields}, ${playbackRestricted} AS playback_restricted, coalesce(a.views_24h,0) AS views_24h, coalesce(a.views_7d,0) AS views_7d,
         coalesce(a.views_prev7d,0) AS views_prev7d, coalesce(a.views_all,0) AS views_all,
         coalesce(a.viewers_all,0) AS viewers_all, coalesce(a.watch_seconds,0) AS watch_seconds,
         coalesce(l.nearby_views,0) AS nearby_views, coalesce(s.saves,0) AS saves,
@@ -316,10 +327,7 @@ async function handle(request) {
       LEFT JOIN searched q ON q.movie_id=m.id LEFT JOIN preference p ON p.genre=m.genre
       LEFT JOIN unfinished u ON u.movie_id=m.id
       LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
-      WHERE ${publicTitlePredicate} AND ($1::text IS NULL OR $2::boolean OR coalesce(agecat.minimum_age,0)=0 OR EXISTS (
-        SELECT 1 FROM public.app_user_profiles ap WHERE ap.user_id=$1
-          AND ap.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
-      ))`, [userId,isAdmin])
+      WHERE ${publicTitlePredicate}`, [userId])
     const rows = result.rows
     const max = (key) => Math.max(1, ...rows.map((movie) => Number(movie[key]) || 0))
     const maxima = Object.fromEntries(['views_24h','views_7d','views_prev7d','views_all','viewers_all','watch_seconds','nearby_views','saves','searches','genre_affinity','rating','year'].map((key) => [key, max(key)]))
@@ -380,13 +388,14 @@ async function handle(request) {
   }
 
   if (request.method === 'GET' && path === '/watchlist') {
+    const minimumAge = playbackMinimumAgeSql('m')
     const result = await pool.query(`SELECT m.${movieFields().replaceAll(', ', ', m.')}
       FROM public.watchlist_items w
       JOIN public.movies m ON m.id = w.movie_id
       LEFT JOIN public.movie_categories agecat ON agecat.name = m.age_rating AND agecat.kind = 'age'
-      WHERE w.user_id = $1 AND (COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
+      WHERE w.user_id = $1 AND (${minimumAge} = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
-        WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
+        WHERE p.user_id = $1 AND p.birth_date <= CURRENT_DATE - make_interval(years => ${minimumAge})
       )) AND ${publicTitlePredicate}
       ORDER BY w.added_at DESC`, [userId])
     return json({ movies: result.rows })
@@ -396,9 +405,10 @@ async function handle(request) {
     const body = await readJson(request)
     const movieId = Number(body?.movieId)
     if (!Number.isInteger(movieId)) return error('movieId must be an integer.')
-    const allowed = await pool.query(`SELECT COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
+    const minimumAge = playbackMinimumAgeSql('m')
+    const allowed = await pool.query(`SELECT ${minimumAge} = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
-        WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
+        WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - make_interval(years => ${minimumAge})
       ) AS allowed FROM public.movies m
       LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
       WHERE m.id = $1 AND ${publicTitlePredicate}`, [movieId, userId])
@@ -423,9 +433,10 @@ async function handle(request) {
     const body = await readJson(request)
     const movieId = Number(body?.movieId)
     if (!Number.isInteger(movieId)) return error('movieId must be an integer.')
-    const allowed = await pool.query(`SELECT COALESCE(agecat.minimum_age, 0) = 0 OR EXISTS (
+    const minimumAge = playbackMinimumAgeSql('m')
+    const allowed = await pool.query(`SELECT ${minimumAge} = 0 OR EXISTS (
         SELECT 1 FROM public.app_user_profiles p
-        WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - make_interval(years => agecat.minimum_age)
+        WHERE p.user_id = $2 AND p.birth_date <= CURRENT_DATE - make_interval(years => ${minimumAge})
       ) AS allowed FROM public.movies m
       LEFT JOIN public.movie_categories agecat ON agecat.name=m.age_rating AND agecat.kind='age'
       WHERE m.id = $1 AND ${publicTitlePredicate}`, [movieId, userId])

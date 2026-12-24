@@ -28,8 +28,8 @@ export default function Home({ movies, catalogLoading, savedIds, onToggle }) {
   const { user, loading: authLoading } = useAuth()
   const scope = user?.id || 'public'
   const [homeData, setHomeData] = useState(() => {
-    const cachedFeed = readCache('home-feed:public')
-    const cachedSections = readCache('homepage-sections:public')
+    const cachedFeed = readCache('home-feed-v2:public')
+    const cachedSections = readCache('homepage-sections-v2:public')
     return {
       scope: 'public',
       feed: cachedFeed?.algorithms || null,
@@ -39,8 +39,8 @@ export default function Home({ movies, catalogLoading, savedIds, onToggle }) {
   })
   const currentHomeData = useMemo(() => {
     if (homeData.scope === scope) return homeData
-    const cachedFeed = readCache(`home-feed:${scope}`)
-    const cachedSections = readCache(`homepage-sections:${scope}`)
+    const cachedFeed = readCache(`home-feed-v2:${scope}`)
+    const cachedSections = readCache(`homepage-sections-v2:${scope}`)
     return {
       scope,
       feed: cachedFeed?.algorithms || null,
@@ -54,8 +54,8 @@ export default function Home({ movies, catalogLoading, savedIds, onToggle }) {
     if (authLoading) return undefined
     let active = true
     const nextScope = user?.id || 'public'
-    const feedCacheKey = `home-feed:${nextScope}`
-    const sectionsCacheKey = `homepage-sections:${nextScope}`
+    const feedCacheKey = `home-feed-v2:${nextScope}`
+    const sectionsCacheKey = `homepage-sections-v2:${nextScope}`
     const cachedFeed = readCache(feedCacheKey)
     const cachedSections = readCache(sectionsCacheKey)
     setHomeData({

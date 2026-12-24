@@ -1,13 +1,14 @@
 import { useMemo, useState } from 'react'
 import { ArrowRight, CircleUserRound, Eye, EyeOff, Film, LoaderCircle, UserRound, UsersRound } from 'lucide-react'
 import DateConverter from '@remotemerge/nepali-date-converter'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { authClient } from '../lib/auth'
 import { apiRequest } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 
 export default function Auth() {
   const navigate = useNavigate()
+  const location = useLocation()
   const { user, role, refresh, authConfigured } = useAuth()
   const [mode, setMode] = useState('signin')
   const [name, setName] = useState('')
@@ -78,7 +79,10 @@ export default function Auth() {
       if (mode === 'signup') await apiRequest('/profile', { method: 'POST', body: { gender, birthDate: normalizedBirthDate, birthCalendar, phoneNumber } })
       const nextUser = await refresh()
       const currentProfile = nextUser ? await apiRequest('/me') : null
-      navigate(['admin', 'super_admin', 'content_editor', 'moderator'].includes(currentProfile?.role) ? '/admin' : '/', { replace: true })
+      const requestedPath = location.state?.from
+      const returnTo = typeof requestedPath === 'string' && requestedPath.startsWith('/') && !requestedPath.startsWith('//') ? requestedPath : null
+      const destination = returnTo || (['admin', 'super_admin', 'content_editor', 'moderator'].includes(currentProfile?.role) ? '/admin' : '/')
+      navigate(destination, { replace: true })
     } catch (cause) {
       setMessage(cause instanceof TypeError && /fetch/i.test(cause.message)
         ? 'Could not reach Neon Auth. Check that this app domain is trusted in Neon Auth settings and that VITE_NEON_AUTH_URL is correct.'

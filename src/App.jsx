@@ -14,7 +14,7 @@ import { readCache, writeCache } from './lib/cache'
 export default function App() {
   const { user, loading: authLoading } = useAuth()
   const [catalog, setCatalog] = useState(() => {
-    const cached = readCache('catalog:public')
+    const cached = readCache('catalog-v2:public')
     return Array.isArray(cached?.movies) && Array.isArray(cached?.categories)
       ? { scope: 'public', movies: cached.movies, categories: cached.categories, loading: false }
       : { scope: 'public', movies: [], categories: [], loading: true }
@@ -22,7 +22,7 @@ export default function App() {
   const scope = user?.id || 'public'
   const currentCatalog = useMemo(() => {
     if (catalog.scope === scope) return catalog
-    const cached = readCache(`catalog:${scope}`)
+    const cached = readCache(`catalog-v2:${scope}`)
     return Array.isArray(cached?.movies) && Array.isArray(cached?.categories)
       ? { scope, movies: cached.movies, categories: cached.categories, loading: false }
       : { scope, movies: [], categories: [], loading: true }
@@ -36,7 +36,7 @@ export default function App() {
     if (authLoading) return undefined
     let active = true
     const nextScope = user?.id || 'public'
-    const cacheKey = `catalog:${nextScope}`
+    const cacheKey = `catalog-v2:${nextScope}`
     const cached = readCache(cacheKey)
     const hasCachedCatalog = Array.isArray(cached?.movies) && Array.isArray(cached?.categories)
     setCatalog(hasCachedCatalog
