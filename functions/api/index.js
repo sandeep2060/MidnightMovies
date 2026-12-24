@@ -2,6 +2,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { Pool } from 'pg'
 import { attachDatabasePool } from '@neon/functions'
 import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, PutObjectCommand, S3Client, UploadPartCommand } from '@aws-sdk/client-s3'
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 
@@ -501,6 +502,18 @@ async function handle(request) {
     const key = `videos/${randomUUID()}${extension}`
     const result = await s3.send(new CreateMultipartUploadCommand({ Bucket: bucketName, Key: key, ContentType: contentType, CacheControl: 'public, max-age=31536000, immutable' }))
     return json({ key, uploadId: result.UploadId }, 201)
+  }
+
+  if (path === '/admin/videos/sign-part' && request.method === 'POST') {
+    const body = await readJson(request)
+    const key = typeof body?.key === 'string' ? body.key : ''
+    const uploadId = typeof body?.uploadId === 'string' ? body.uploadId : ''
+    const partNumber = Number(body?.partNumber)
+    if (!key.startsWith('videos/') || !uploadId || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) return error('Invalid video upload part.')
+    if (!process.env.AWS_ENDPOINT_URL_S3 || !process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_SECRET_ACCESS_KEY) return error('Neon Object Storage is not configured.', 503)
+    const command = new UploadPartCommand({ Bucket: bucketName, Key: key, UploadId: uploadId, PartNumber: partNumber })
+    const signedUrl = await getSignedUrl(s3, command, { expiresIn: 900 })
+    return json({ signedUrl, expiresIn: 900 })
   }
 
   if (path === '/admin/videos/part' && request.method === 'PUT') {

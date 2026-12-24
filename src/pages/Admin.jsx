@@ -4,6 +4,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { apiRequest } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 import AdminCmsSection from './AdminCmsSection'
+import UploadDropzone from '../components/UploadDropzone'
 
 const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', video: '', trailer: '', castNames: '', crewNames: '', description: '' }
 const minutes = (seconds) => `${Math.floor(Number(seconds || 0) / 60).toLocaleString()} min`
@@ -110,11 +111,12 @@ export default function Admin() {
           const count = Math.ceil(videoFile.size / partSize)
           for (let index = 0; index < count; index += 1) {
             const chunk = videoFile.slice(index * partSize, Math.min((index + 1) * partSize, videoFile.size))
-            const part = await apiRequest('/admin/videos/part', {
-              method: 'PUT', rawBody: chunk,
-              extraHeaders: { 'x-object-key': upload.key, 'x-upload-id': upload.uploadId, 'x-part-number': String(index + 1), 'x-is-final': String(index === count - 1) },
-            })
-            parts.push({ partNumber: index + 1, etag: part.etag })
+            const { signedUrl } = await apiRequest('/admin/videos/sign-part', { method: 'POST', body: { key: upload.key, uploadId: upload.uploadId, partNumber: index + 1 } })
+            const response = await fetch(signedUrl, { method: 'PUT', body: chunk })
+            if (!response.ok) throw new Error(`Storage rejected video part ${index + 1} (${response.status}).`)
+            const etag = response.headers.get('etag')
+            if (!etag) throw new Error('Storage did not return an upload ETag. Check that the bucket exposes the ETag response header.')
+            parts.push({ partNumber: index + 1, etag })
             setUploadProgress(Math.round(((index + 1) / count) * 100))
           }
           video = (await apiRequest('/admin/videos/complete', { method: 'POST', body: { key: upload.key, uploadId: upload.uploadId, parts } })).url
@@ -240,14 +242,14 @@ export default function Admin() {
         <label>Age rating<select value={movie.ageRating} onChange={(e) => setMovie({ ...movie, ageRating: e.target.value })} required>{categories.filter((category) => category.kind === 'age').map((category) => <option key={category.name}>{category.name}</option>)}</select></label>
         <label>Genre<select value={movie.genre} onChange={(e) => setMovie({ ...movie, genre: e.target.value })} required><option value="">Choose genre</option>{categories.filter((category) => category.kind === 'genre').map((category) => <option key={category.name}>{category.name}</option>)}</select></label>
         <label>Duration<input value={movie.duration} onChange={(e) => setMovie({ ...movie, duration: e.target.value })} placeholder="2h 10m or 3 Seasons" required/></label>
-        <label className="form-span-2">Poster image<input type="file" accept="image/*" onChange={(e) => setPosterFile(e.target.files?.[0] ?? null)}/><small>Images up to 8 MB upload to Neon Object Storage.</small></label>
+        <div className="form-span-2"><UploadDropzone label="Poster image" accept="image/*" file={posterFile} currentUrl={movie.poster} previewKind="image" helper="Drop an image or browse. PNG, JPG, WebP · up to 8 MB." disabled={busy} onSelect={setPosterFile}/></div>
         <label className="form-span-2">Or poster URL<input type="url" value={movie.poster} onChange={(e) => setMovie({ ...movie, poster: e.target.value })} placeholder="https://…" required={!posterFile}/></label>
         <label className="form-span-2">Backdrop URL<input type="url" value={movie.backdrop} onChange={(e) => setMovie({ ...movie, backdrop: e.target.value })} placeholder="Optional"/></label>
         <label className="form-span-2">Playback link<input type="url" value={movie.video} onChange={(e) => { setMovie({ ...movie, video: e.target.value }); setVideoFile(null) }} placeholder="MP4, WebM, YouTube, Vimeo, or an embeddable video link" required={!videoFile}/><small>Direct video files use the built-in player. YouTube, Vimeo, and other embeddable links open in the embedded player.</small></label>
         <label>Trailer URL<input type="url" value={movie.trailer} onChange={(e) => setMovie({ ...movie, trailer: e.target.value })} placeholder="Optional trailer link"/></label>
         <label>Cast<input value={movie.castNames} onChange={(e) => setMovie({ ...movie, castNames: e.target.value })} placeholder="Names separated by commas"/></label>
         <label>Crew<input value={movie.crewNames} onChange={(e) => setMovie({ ...movie, crewNames: e.target.value })} placeholder="Director, writers, etc."/></label>
-        <label className="form-span-2">Or upload video<input type="file" accept="video/*,.mp4,.webm,.mov,.m4v,.ogv" onChange={(e) => { setVideoFile(e.target.files?.[0] ?? null); setMovie((current) => ({ ...current, video: '' })); setUploadProgress(0) }}/><small>Large video files upload to Neon Object Storage in chunks. MP4 (H.264/AAC) and WebM are the most widely playable formats.</small>{busy && videoFile && <small>Uploading video: {uploadProgress}%</small>}</label>
+        <div className="form-span-2"><UploadDropzone label="Video file" accept="video/*,.mp4,.webm,.mov,.m4v,.ogv" file={videoFile} currentUrl={movie.video} previewKind="video" helper="Drop a video or browse. MP4 and WebM have the widest playback support." disabled={busy} progress={busy && videoFile ? uploadProgress : null} onSelect={(file) => { setVideoFile(file); if (file) setMovie((current) => ({ ...current, video: '' })); setUploadProgress(0) }}/></div>
         <label className="form-span-2">Description<textarea rows="4" value={movie.description} onChange={(e) => setMovie({ ...movie, description: e.target.value })} maxLength={2000} required/></label>
         <div className="form-actions form-span-2"><span>Only administrators can publish catalog updates.</span><div className="button-row">{editingId && <button type="button" className="button button-ghost" onClick={() => { setMovie(blankMovie); setEditingId(null); setPosterFile(null); setVideoFile(null) }}>Cancel</button>}<button className="button button-primary" disabled={busy}>{busy ? <><RefreshCw size={15} className="spin"/> {videoFile ? `Uploading ${uploadProgress}%` : 'Saving…'}</> : editingId ? 'Save changes' : <><Plus size={15}/> Publish title</>}</button></div></div>
       </form>
