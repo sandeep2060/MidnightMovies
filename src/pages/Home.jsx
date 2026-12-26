@@ -128,7 +128,7 @@ export default function Home({ movies, catalogLoading, savedIds, onToggle }) {
     <section className="hero" style={{'--hero-image': `url(${hero.backdrop || hero.poster})`}}>
       <div className="hero-shade"></div>
       <div className="hero-content">
-        <div className="eyebrow"><span className="live-dot"></span>{pinnedHero ? 'FEATURED TONIGHT' : resume ? 'CONTINUE WATCHING' : 'YOUR CHANGING MIDNIGHT MIX'}</div>
+        <div className="eyebrow"><span className="live-dot"></span>{pinnedHero ? 'FEATURED TONIGHT' : resume ? 'CONTINUE WATCHINGG' : 'YOUR CHANGING MIDNIGHT MIX'}</div>
         <h1>{hero.title}</h1>
         <div className="hero-meta"><span className="match">{pinnedHero ? 'Featured by Midnight Movies' : resume ? 'Pick up where you left off' : 'Picked for tonight'}</span><span>{hero.year}</span><span className="age-tag">{hero.age_rating || '16+'}</span><span>{hero.duration}</span></div>
         <p>{hero.description}</p>
