@@ -1,10 +1,11 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose'
 import { Pool } from 'pg'
 import { attachDatabasePool } from '@neon/functions'
-import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, PutObjectCommand, S3Client, UploadPartCommand } from '@aws-sdk/client-s3'
+import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client, UploadPartCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
+import { chooseStorageProvider, storageFreeTierBytes } from '../../shared/storage.js'
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 5 })
 attachDatabasePool(pool)
@@ -17,12 +18,95 @@ const authIssuer = process.env.NEON_AUTH_BASE_URL
   : null
 const origins = new Set((process.env.ALLOWED_ORIGINS ?? '')
   .split(',').map((origin) => origin.trim()).filter(Boolean))
-const bucketName = 'movie-posters'
-const s3 = new S3Client({
-  region: process.env.AWS_REGION,
-  endpoint: process.env.AWS_ENDPOINT_URL_S3,
-  forcePathStyle: true,
-})
+const storageClients = new Map()
+
+function normalizeBaseUrl(value) {
+  try {
+    const url = new URL(value)
+    return ['https:', 'http:'].includes(url.protocol) ? url.toString().replace(/\/+$/, '') : null
+  } catch { return null }
+}
+
+function storageProviderConfigs() {
+  const r2Endpoint = process.env.R2_ENDPOINT_URL_S3
+    || (process.env.R2_ACCOUNT_ID ? `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com` : '')
+  const r2Configured = Boolean(r2Endpoint && process.env.R2_BUCKET_NAME && process.env.R2_ACCESS_KEY_ID && process.env.R2_SECRET_ACCESS_KEY)
+  const neonEndpoint = process.env.AWS_ENDPOINT_URL_S3 || ''
+  const neonBucket = process.env.NEON_OBJECT_STORAGE_BUCKET || 'movie-posters'
+  const neonConfigured = Boolean(neonEndpoint && process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY)
+  return [
+    {
+      id: 'r2', name: 'Cloudflare R2', configured: r2Configured,
+      endpoint: r2Endpoint, bucket: process.env.R2_BUCKET_NAME || '', region: 'auto',
+      accessKeyId: process.env.R2_ACCESS_KEY_ID, secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+      publicBaseUrl: normalizeBaseUrl(process.env.R2_PUBLIC_BASE_URL), limitBytes: storageFreeTierBytes.r2,
+      freeTierLabel: '10 GB-month free',
+    },
+    {
+      id: 'neon', name: 'Neon Object Storage', configured: neonConfigured,
+      endpoint: neonEndpoint, bucket: neonBucket, region: process.env.AWS_REGION || 'us-east-2',
+      accessKeyId: process.env.AWS_ACCESS_KEY_ID, secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      publicBaseUrl: normalizeBaseUrl(neonEndpoint ? `${neonEndpoint.replace(/\/+$/, '')}/${neonBucket}` : ''),
+      limitBytes: storageFreeTierBytes.neon, freeTierLabel: '5 GB per project',
+    },
+  ]
+}
+
+function storageProvider(id) {
+  const config = storageProviderConfigs().find((item) => item.id === id)
+  if (!config?.configured) return null
+  if (!storageClients.has(id)) {
+    storageClients.set(id, new S3Client({
+      region: config.region,
+      endpoint: config.endpoint,
+      forcePathStyle: true,
+      credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
+    }))
+  }
+  return { ...config, client: storageClients.get(id) }
+}
+
+function publicObjectUrl(provider, key) {
+  if (!provider?.publicBaseUrl) return null
+  const safeKey = key.split('/').map((part) => encodeURIComponent(part)).join('/')
+  return `${provider.publicBaseUrl}/${safeKey}`
+}
+
+async function storageUsageSnapshot() {
+  const configured = storageProviderConfigs()
+  return Promise.all(configured.map(async (config) => {
+    const base = {
+      id: config.id, name: config.name, configured: config.configured,
+      limitBytes: config.limitBytes, freeTierLabel: config.freeTierLabel,
+      usedBytes: 0, objectCount: 0, availableBytes: 0, ready: false,
+      publicPlaybackReady: Boolean(config.publicBaseUrl), scope: 'app bucket',
+    }
+    if (!config.configured) return { ...base, status: 'not_configured' }
+    if (!config.publicBaseUrl) return { ...base, status: 'needs_public_url' }
+    try {
+      const provider = storageProvider(config.id)
+      let continuationToken
+      do {
+        const page = await provider.client.send(new ListObjectsV2Command({
+          Bucket: provider.bucket,
+          MaxKeys: 1000,
+          ContinuationToken: continuationToken,
+        }))
+        for (const object of page.Contents || []) {
+          base.usedBytes += Number(object.Size || 0)
+          base.objectCount += 1
+        }
+        continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined
+      } while (continuationToken)
+      base.availableBytes = Math.max(0, base.limitBytes - base.usedBytes)
+      base.ready = base.availableBytes > 0
+      base.status = base.ready ? 'ready' : 'free_tier_full'
+      return base
+    } catch {
+      return { ...base, status: 'usage_unavailable', usageError: 'Could not read this bucket. Check the provider credentials and ListBucket permission.' }
+    }
+  }))
+}
 
 const json = (body, status = 200, headers = {}) => Response.json(body, { status, headers })
 const error = (message, status = 400) => json({ error: message }, status)
@@ -32,7 +116,7 @@ function corsHeaders(request) {
   if (origin && !origins.has(origin)) return null
   return {
     'Access-Control-Allow-Origin': origin ?? 'https://midnightmovies.vercel.app',
-    'Access-Control-Allow-Headers': 'authorization, content-type, x-object-key, x-upload-id, x-part-number, x-is-final',
+    'Access-Control-Allow-Headers': 'authorization, content-type, x-object-key, x-upload-id, x-storage-provider, x-part-number, x-is-final',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
@@ -70,11 +154,11 @@ function adminPermissionFor(path, method) {
     || /^\/admin\/users\/[0-9a-f-]+\/role$/i.test(path)) return 'roles.manage'
   if (path === '/admin/users') return method === 'GET' ? 'users.read' : 'users.moderate'
   if (/^\/admin\/users\/[0-9a-f-]+\/(block|unblock)$/i.test(path)) return 'users.moderate'
-  if (/^\/admin\/(analytics|viewing-sessions|searches|search-insights)(\/|$)/.test(path)) return 'analytics.read'
+  if (/^\/admin\/(analytics|viewing-sessions|movie-reports|searches|search-insights)(\/|$)/.test(path)) return 'analytics.read'
   if (/^\/admin\/audit-logs(\/|$)/.test(path)) return 'audit.read'
   if (/^\/admin\/(homepage-sections)(\/|$)/.test(path)) return 'homepage.manage'
   if (/^\/admin\/(subscription-plans|subscriptions|ad-placements)(\/|$)/.test(path)) return 'monetization.manage'
-  if (/^\/admin\/(media-assets|posters|videos|transcode-jobs)(\/|$)/.test(path)) return 'media.manage'
+  if (/^\/admin\/(media-assets|posters|videos|storage|transcode-jobs)(\/|$)/.test(path)) return 'media.manage'
   if (/^\/admin\/categories(\/|$)/.test(path)) return method === 'GET' ? 'catalog.read' : 'taxonomy.manage'
   if (/^\/admin\/movies(\/|$)/.test(path)) {
     if (method === 'GET') return 'catalog.read'
@@ -532,6 +616,82 @@ async function handle(request) {
     return json({ movie: result.rows[0] }, 201)
   }
 
+  if (request.method === 'POST' && path === '/admin/movies/bulk') {
+    const body = await readJson(request)
+    const rows = Array.isArray(body?.movies) ? body.movies : []
+    const skipDuplicates = body?.skipDuplicates !== false
+    if (!rows.length) return error('Upload at least one movie row to import.')
+    if (rows.length > 500) return error('Bulk import supports up to 500 movies per upload.')
+
+    const canPublish = await hasAdminPermission(userId, 'catalog.publish')
+    const defaultStatus = canPublish ? 'published' : 'draft'
+    const existingResult = await pool.query('SELECT lower(trim(title)) AS title_key, year FROM public.movies')
+    const seen = new Set(existingResult.rows.map((row) => `${row.title_key}::${row.year ?? ''}`))
+
+    const imported = []
+    const skipped = []
+    const failed = []
+
+    for (let index = 0; index < rows.length; index += 1) {
+      const raw = rows[index] || {}
+      const rowNumber = Number(raw.rowNumber) || index + 2
+      const rawStatus = typeof raw.contentStatus === 'string' ? raw.contentStatus.trim().toLowerCase() : ''
+      const normalized = {
+        title: raw.title == null ? '' : String(raw.title),
+        type: raw.type == null ? '' : String(raw.type),
+        year: raw.year == null ? '' : String(raw.year),
+        rating: raw.rating == null ? '' : String(raw.rating),
+        ageRating: raw.ageRating == null ? '' : String(raw.ageRating),
+        genre: raw.genre == null ? '' : String(raw.genre),
+        duration: raw.duration == null ? '' : String(raw.duration),
+        poster: raw.poster == null ? '' : String(raw.poster),
+        backdrop: raw.backdrop == null ? '' : String(raw.backdrop),
+        video: raw.video == null ? '' : String(raw.video),
+        trailer: raw.trailer == null ? '' : String(raw.trailer),
+        castNames: raw.castNames == null ? '' : String(raw.castNames),
+        crewNames: raw.crewNames == null ? '' : String(raw.crewNames),
+        description: raw.description == null ? '' : String(raw.description),
+        contentStatus: rawStatus || defaultStatus,
+        scheduledFor: raw.scheduledFor == null ? '' : String(raw.scheduledFor),
+      }
+      const labelTitle = normalized.title.trim() || `Row ${rowNumber}`
+      const prepared = await prepareMovieInput(normalized, defaultStatus)
+      if (prepared.error) {
+        failed.push({ row: rowNumber, title: labelTitle, error: prepared.error })
+        continue
+      }
+      const movie = prepared.movie
+      if (movie.contentStatus !== 'draft' && !canPublish) {
+        failed.push({ row: rowNumber, title: movie.title, error: 'Only an administrator can publish, schedule, or archive a title.' })
+        continue
+      }
+      const dedupeKey = `${movie.title.toLowerCase().trim()}::${movie.year ?? ''}`
+      if (skipDuplicates && seen.has(dedupeKey)) {
+        skipped.push({ row: rowNumber, title: movie.title, reason: 'Already exists in catalog (same title & year).' })
+        continue
+      }
+      try {
+        const result = await pool.query(`INSERT INTO public.movies
+          (title,type,year,rating,age_rating,genre,duration,poster_url,backdrop_url,video_url,trailer_url,cast_names,crew_names,description,
+           content_status,scheduled_for,published_at,archived_at,created_by,updated_by)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
+            CASE WHEN $15='published' THEN now() ELSE NULL END,
+            CASE WHEN $15='archived' THEN now() ELSE NULL END,$17,$17)
+          RETURNING ${movieFields()}`,
+        [movie.title,movie.type,movie.year,movie.rating,movie.ageRating,movie.genre,movie.duration,movie.poster,movie.backdrop,movie.video,
+          movie.trailer,movie.castNames,movie.crewNames,movie.description,movie.contentStatus,movie.scheduledFor,userId])
+        seen.add(dedupeKey)
+        imported.push({ row: rowNumber, movie: result.rows[0] })
+      } catch (err) {
+        failed.push({ row: rowNumber, title: movie.title, error: err?.message || 'Database insert failed.' })
+      }
+    }
+
+    const summary = { total: rows.length, imported: imported.length, skipped: skipped.length, failed: failed.length }
+    await recordAdminAction(userId, 'movie.bulk_imported', 'movie', null, null, summary)
+    return json({ imported, skipped, failed, summary }, imported.length ? 201 : 200)
+  }
+
   if (request.method === 'GET' && path === '/admin/movies') {
     const result = await pool.query(`SELECT ${movieFields()} FROM public.movies ORDER BY title`)
     return json({ movies: result.rows })
@@ -681,78 +841,130 @@ async function handle(request) {
     return json({ blocked: shouldBlock })
   }
 
+  if (path === '/admin/storage/usage' && request.method === 'GET') {
+    const providers = await storageUsageSnapshot()
+    const preferred = chooseStorageProvider(providers, 1)
+    return json({ providers, preferredProvider: preferred?.id ?? null, totalAvailableBytes: providers.filter((item) => item.ready).reduce((sum, item) => sum + item.availableBytes, 0) })
+  }
+
   if (request.method === 'POST' && path === '/admin/posters') {
     const form = await request.formData()
     const file = form.get('file')
     if (!(file instanceof File) || !file.type.startsWith('image/')) return error('Choose an image file.')
     if (file.size > 8 * 1024 * 1024) return error('Poster images must be 8 MB or smaller.')
-    if (!process.env.AWS_ENDPOINT_URL_S3 || !process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_SECRET_ACCESS_KEY) {
-      return error('Neon Object Storage is not configured.', 503)
-    }
+    const snapshot = await storageUsageSnapshot()
+    const selected = chooseStorageProvider(snapshot, file.size)
+    if (!selected) return error('There is not enough free storage for this image. Check Storage in the admin panel.', 507)
+    const provider = storageProvider(selected.id)
     const extension = file.name.match(/\.[a-z0-9]{1,8}$/i)?.[0]?.toLowerCase() ?? ''
     const key = `posters/${randomUUID()}${extension}`
-    await s3.send(new PutObjectCommand({
-      Bucket: bucketName,
+    await provider.client.send(new PutObjectCommand({
+      Bucket: provider.bucket,
       Key: key,
       Body: Buffer.from(await file.arrayBuffer()),
       ContentType: file.type,
       CacheControl: 'public, max-age=31536000, immutable',
     }))
-    const endpoint = process.env.AWS_ENDPOINT_URL_S3.endsWith('/')
-      ? process.env.AWS_ENDPOINT_URL_S3
-      : `${process.env.AWS_ENDPOINT_URL_S3}/`
-    return json({ url: new URL(`${bucketName}/${key}`, endpoint).toString() }, 201)
+    return json({ url: publicObjectUrl(provider, key), provider: provider.id }, 201)
   }
 
   if (path === '/admin/videos/start' && request.method === 'POST') {
     const body = await readJson(request)
     const filename = typeof body?.filename === 'string' ? body.filename : ''
     const contentType = typeof body?.contentType === 'string' ? body.contentType : ''
+    const sizeBytes = Number(body?.sizeBytes)
     if (!filename || !contentType.startsWith('video/')) return error('Choose a video file.')
-    if (!process.env.AWS_ENDPOINT_URL_S3 || !process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_SECRET_ACCESS_KEY) return error('Neon Object Storage is not configured.', 503)
+    if (body?.sizeBytes !== undefined && (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1)) return error('Choose a non-empty video file with a valid size.')
+    const snapshot = await storageUsageSnapshot()
+    // Older open admin tabs without sizeBytes remain on Neon; current upload flows
+    // choose the provider with the most available free capacity.
+    const selected = body?.sizeBytes === undefined
+      ? snapshot.find((item) => item.id === 'neon' && item.ready)
+      : chooseStorageProvider(snapshot, sizeBytes)
+    if (!selected) return error('No connected provider has enough free-tier storage for this file. Connect Cloudflare R2 or free space in Neon Object Storage.', 507)
+    const provider = storageProvider(selected.id)
     const extension = filename.match(/\.[a-z0-9]{1,8}$/i)?.[0]?.toLowerCase() ?? ''
     const key = `videos/${randomUUID()}${extension}`
-    const result = await s3.send(new CreateMultipartUploadCommand({ Bucket: bucketName, Key: key, ContentType: contentType, CacheControl: 'public, max-age=31536000, immutable' }))
-    return json({ key, uploadId: result.UploadId }, 201)
+    const result = await provider.client.send(new CreateMultipartUploadCommand({ Bucket: provider.bucket, Key: key, ContentType: contentType, CacheControl: 'public, max-age=31536000, immutable' }))
+    return json({ key, uploadId: result.UploadId, provider: provider.id, providerName: provider.name }, 201)
   }
 
   if (path === '/admin/videos/sign-part' && request.method === 'POST') {
     const body = await readJson(request)
     const key = typeof body?.key === 'string' ? body.key : ''
     const uploadId = typeof body?.uploadId === 'string' ? body.uploadId : ''
+    const providerId = body?.provider || 'neon'
     const partNumber = Number(body?.partNumber)
-    if (!key.startsWith('videos/') || !uploadId || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) return error('Invalid video upload part.')
-    if (!process.env.AWS_ENDPOINT_URL_S3 || !process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_SECRET_ACCESS_KEY) return error('Neon Object Storage is not configured.', 503)
-    const command = new UploadPartCommand({ Bucket: bucketName, Key: key, UploadId: uploadId, PartNumber: partNumber })
-    const signedUrl = await getSignedUrl(s3, command, { expiresIn: 900 })
+    const provider = storageProvider(providerId)
+    if (!key.startsWith('videos/') || !uploadId || !provider || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) return error('Invalid video upload part.')
+    const command = new UploadPartCommand({ Bucket: provider.bucket, Key: key, UploadId: uploadId, PartNumber: partNumber })
+    const signedUrl = await getSignedUrl(provider.client, command, { expiresIn: 900 })
     return json({ signedUrl, expiresIn: 900 })
   }
 
   if (path === '/admin/videos/part' && request.method === 'PUT') {
     const key = request.headers.get('x-object-key')
     const uploadId = request.headers.get('x-upload-id')
+    const provider = storageProvider(request.headers.get('x-storage-provider') || 'neon')
     const partNumber = Number(request.headers.get('x-part-number'))
     const isFinalPart = request.headers.get('x-is-final') === 'true'
-    if (!key?.startsWith('videos/') || !uploadId || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) return error('Invalid video upload part.')
+    if (!key?.startsWith('videos/') || !uploadId || !provider || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) return error('Invalid video upload part.')
     const bytes = Buffer.from(await request.arrayBuffer())
     if (!bytes.length || (bytes.length < 5 * 1024 * 1024 && !isFinalPart)) return error('Video upload chunks must be at least 5 MB, except the final chunk.')
-    const result = await s3.send(new UploadPartCommand({ Bucket: bucketName, Key: key, UploadId: uploadId, PartNumber: partNumber, Body: bytes }))
+    const result = await provider.client.send(new UploadPartCommand({ Bucket: provider.bucket, Key: key, UploadId: uploadId, PartNumber: partNumber, Body: bytes }))
     return json({ etag: result.ETag })
   }
 
   if (path === '/admin/videos/complete' && request.method === 'POST') {
     const body = await readJson(request)
-    if (!body?.key?.startsWith('videos/') || !body.uploadId || !Array.isArray(body.parts) || !body.parts.length) return error('Invalid video upload.')
-    const result = await s3.send(new CompleteMultipartUploadCommand({ Bucket: bucketName, Key: body.key, UploadId: body.uploadId, MultipartUpload: { Parts: body.parts.map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })) } }))
-    const endpoint = process.env.AWS_ENDPOINT_URL_S3.endsWith('/') ? process.env.AWS_ENDPOINT_URL_S3 : `${process.env.AWS_ENDPOINT_URL_S3}/`
-    return json({ url: new URL(`${bucketName}/${body.key}`, endpoint).toString(), etag: result.ETag }, 201)
+    const provider = storageProvider(body?.provider || 'neon')
+    if (!body?.key?.startsWith('videos/') || !body.uploadId || !provider || !Array.isArray(body.parts) || !body.parts.length) return error('Invalid video upload.')
+    const result = await provider.client.send(new CompleteMultipartUploadCommand({ Bucket: provider.bucket, Key: body.key, UploadId: body.uploadId, MultipartUpload: { Parts: body.parts.map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })) } }))
+    return json({ url: publicObjectUrl(provider, body.key), key: body.key, provider: provider.id, etag: result.ETag }, 201)
   }
 
   if (path === '/admin/videos/abort' && request.method === 'POST') {
     const body = await readJson(request)
-    if (!body?.key?.startsWith('videos/') || !body.uploadId) return error('Invalid video upload.')
-    await s3.send(new AbortMultipartUploadCommand({ Bucket: bucketName, Key: body.key, UploadId: body.uploadId }))
+    const provider = storageProvider(body?.provider || 'neon')
+    if (!body?.key?.startsWith('videos/') || !body.uploadId || !provider) return error('Invalid video upload.')
+    await provider.client.send(new AbortMultipartUploadCommand({ Bucket: provider.bucket, Key: body.key, UploadId: body.uploadId }))
     return json({ aborted: true })
+  }
+
+  if (path === '/admin/videos/attach' && request.method === 'POST') {
+    const body = await readJson(request)
+    const movieId = Number(body?.movieId)
+    const provider = storageProvider(body?.provider)
+    const key = typeof body?.key === 'string' ? body.key : ''
+    const label = typeof body?.filename === 'string' ? body.filename.trim().slice(0, 180) : ''
+    if (!Number.isInteger(movieId) || movieId < 1 || !provider || !key.startsWith('videos/') || !label) return error('Choose a title and a completed uploaded video.')
+    const assetUrl = publicObjectUrl(provider, key)
+    if (!assetUrl || !validPlaybackUrl(assetUrl)) return error('The selected storage provider needs a public HTTPS playback URL.', 503)
+    const object = await provider.client.send(new HeadObjectCommand({ Bucket: provider.bucket, Key: key }))
+    const makePrimary = body?.makePrimary !== false
+    const client = await pool.connect()
+    let asset
+    try {
+      await client.query('BEGIN')
+      const movie = await client.query('SELECT id,title,video_url FROM public.movies WHERE id=$1 FOR UPDATE', [movieId])
+      if (!movie.rowCount) {
+        await client.query('ROLLBACK')
+        return error('Title not found.', 404)
+      }
+      if (makePrimary) {
+        await client.query('UPDATE public.movie_media_assets SET is_default=false WHERE movie_id=$1 AND media_kind=$2', [movieId, 'video'])
+        await client.query('UPDATE public.movies SET video_url=$1,updated_at=now() WHERE id=$2', [assetUrl, movieId])
+      }
+      const inserted = await client.query(`INSERT INTO public.movie_media_assets(movie_id,media_kind,label,asset_url,mime_type,resolution,is_default,created_by)
+        VALUES($1,'video',$2,$3,$4,NULL,$5,$6) RETURNING *`, [movieId, label, assetUrl, body?.contentType || object.ContentType || null, makePrimary, userId])
+      asset = inserted.rows[0]
+      await client.query('COMMIT')
+    } catch (cause) {
+      await client.query('ROLLBACK').catch(() => {})
+      throw cause
+    } finally { client.release() }
+    await recordAdminAction(userId, 'movie.video_uploaded', 'movie', movieId, null, { provider: provider.id, key, bytes: Number(object.ContentLength || 0), primary: makePrimary })
+    return json({ asset, movieId, url: assetUrl, primary: makePrimary }, 201)
   }
 
   if (request.method === 'GET' && path === '/admin/analytics') {
@@ -807,6 +1019,40 @@ async function handle(request) {
       LEFT JOIN public.app_user_profiles p ON p.user_id=v.user_id
       ORDER BY v.started_at DESC LIMIT 500`)
     return json({ sessions: result.rows })
+  }
+
+  if (request.method === 'GET' && path === '/admin/movie-reports') {
+    const movieId = Number(url.searchParams.get('movieId')) || null
+    const moviesResult = await pool.query(`SELECT m.id, m.title, m.poster_url AS poster, m.type AS content_type, m.genre, m.year AS release_year,
+        count(v.id)::integer AS total_views,
+        count(DISTINCT v.user_id)::integer AS unique_viewers,
+        coalesce(sum(v.active_seconds), 0)::bigint AS total_watch_seconds,
+        max(v.last_seen_at) AS last_watched_at
+      FROM public.movies m
+      LEFT JOIN public.movie_view_sessions v ON v.movie_id = m.id
+      GROUP BY m.id
+      ORDER BY total_views DESC, total_watch_seconds DESC, m.title ASC`)
+
+    let viewers = []
+    if (movieId) {
+      const viewersResult = await pool.query(`SELECT v.user_id,
+          coalesce(u.name, 'Unknown user') AS name,
+          u.email,
+          p.gender,
+          count(*)::integer AS view_count,
+          coalesce(sum(v.active_seconds), 0)::bigint AS watch_seconds,
+          min(v.started_at) AS first_watched_at,
+          max(v.last_seen_at) AS last_watched_at
+        FROM public.movie_view_sessions v
+        LEFT JOIN neon_auth."user" u ON u.id::text = v.user_id
+        LEFT JOIN public.app_user_profiles p ON p.user_id = v.user_id
+        WHERE v.movie_id = $1
+        GROUP BY v.user_id, u.name, u.email, p.gender
+        ORDER BY view_count DESC, watch_seconds DESC, last_watched_at DESC`, [movieId])
+      viewers = viewersResult.rows
+    }
+
+    return json({ movies: moviesResult.rows, viewers })
   }
 
   if (request.method === 'GET' && path === '/admin/searches') {

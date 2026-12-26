@@ -210,6 +210,20 @@
   .admin-command-backdrop { padding-top: 8vh; }
 }
 
+.admin-search-input { height: 30px; min-width: 150px; padding: 0 9px; border: 1px solid #34343c; border-radius: 5px; background: #101014; color: #ddd; font-size: 10px; }
+.admin-table tbody tr.selected-row td { background: rgba(229, 9, 20, 0.08); }
+.bulk-upload-panel { margin-top: 15px; }
+.bulk-upload-dropzone { margin-top: 4px; }
+.bulk-upload-preview { margin-top: 16px; display: grid; gap: 12px; }
+.bulk-upload-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.bulk-url-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-table tbody tr.bulk-row-invalid td { background: rgba(229, 9, 20, 0.08); }
+.bulk-upload-errors { margin-top: 16px; }
+.bulk-upload-errors h3 { font: 700 13px Manrope, sans-serif; margin: 0 0 8px; }
+.admin-workspace[data-theme='light'] .admin-search-input { border-color: #d6dae2; background: #fff; color: #252a34; }
+.admin-workspace[data-theme='light'] .admin-table tbody tr.selected-row td,
+.admin-workspace[data-theme='light'] .admin-table tbody tr.bulk-row-invalid td { background: rgba(229, 9, 20, 0.07); }
+
 @media (prefers-reduced-motion: reduce) {
   .admin-nav-group-toggle svg { transition: none; }
 }
