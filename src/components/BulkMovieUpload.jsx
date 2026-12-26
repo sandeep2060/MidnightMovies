@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2, Download, FileSpreadsheet, LoaderCircle, Upload, X } from 'lucide-react'
+import { AlertCircle, AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Filter, LoaderCircle, Upload, X, XCircle } from 'lucide-react'
 import { apiRequest } from '../lib/api'
 
 const TEMPLATE_COLUMNS = [
@@ -12,7 +12,7 @@ const TEMPLATE_COLUMNS = [
   { key: 'duration', label: 'duration', required: 'Published / Scheduled', example1: '2h 08m', example2: '1h 45m', note: 'Display runtime, e.g., 2h 08m or 6 Episodes.' },
   { key: 'poster', label: 'poster', required: 'Published / Scheduled', example1: 'https://example.com/posters/midnight-horizon.jpg', example2: '', note: 'Public http/https URL for the poster image.' },
   { key: 'backdrop', label: 'backdrop', required: 'Optional', example1: 'https://example.com/backdrops/midnight-horizon.jpg', example2: '', note: 'Optional http/https URL for the wide banner image.' },
-  { key: 'video', label: 'video', required: 'Published / Scheduled', example1: 'https://example.com/videos/midnight-horizon.mp4', example2: '', note: 'Direct MP4/WebM/HLS/DASH URL or YouTube/Vimeo link.' },
+  { key: 'video', label: 'video', required: 'Published / Scheduled', example1: 'https://example.com/videos/midnight-horizon.mp4', example2: '', note: 'Direct MP4/WebM/HLS/DASH URL or official YouTube/Vimeo link.' },
   { key: 'trailer', label: 'trailer', required: 'Optional', example1: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', example2: '', note: 'Optional http/https trailer URL.' },
   { key: 'castNames', label: 'castNames', required: 'Optional', example1: 'Aarav Sharma, Maya Rai', example2: '', note: 'Comma-separated cast list.' },
   { key: 'crewNames', label: 'crewNames', required: 'Optional', example1: 'Directed by Kiran Thapa', example2: '', note: 'Comma-separated crew/director credits.' },
@@ -79,6 +79,8 @@ const HEADER_ALIASES = {
   releasedate: 'scheduledFor',
 }
 
+const PLAYBACK_SOURCE_HELP = 'Video link must be a direct video (.mp4, .webm, .m4v, .mov, .ogv), HLS (.m3u8), MPEG-DASH (.mpd), or official YouTube/Vimeo link.'
+
 const normalizeHeader = (header) => HEADER_ALIASES[String(header || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '')] || ''
 
 const toCellString = (value) => {
@@ -92,6 +94,29 @@ const isHttpUrl = (value) => {
   try {
     const parsed = new URL(value)
     return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+// Mirrors server-side validPlaybackUrl in functions/api/index.js
+const isValidPlaybackUrl = (value) => {
+  if (!value) return true
+  try {
+    const url = new URL(value)
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false
+    const host = url.hostname.replace(/^www\./, '').toLowerCase()
+    if (host === 'youtu.be') return Boolean(url.pathname.split('/').filter(Boolean)[0])
+    if (['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'].includes(host)) {
+      return Boolean(url.pathname === '/watch' ? url.searchParams.get('v') : url.pathname.match(/\/(?:embed|shorts|live)\/([^/]+)/)?.[1])
+    }
+    if (host === 'vimeo.com' || host === 'player.vimeo.com') return Boolean(url.pathname.match(/\/(?:video\/)?(\d+)(?:\/|$)/)?.[1])
+    const pathname = decodeURIComponent(url.pathname).toLowerCase()
+    if (/\.(mp4|m4v|webm|ogv|ogg|mov|m3u8|mpd)$/.test(pathname)) return true
+    const hints = [...url.searchParams.entries()]
+      .filter(([key]) => /^(format|type|mime|mimetype|content-type|response-content-type)$/i.test(key))
+      .map(([, hint]) => hint.toLowerCase())
+    return hints.some((hint) => /(?:mpegurl|m3u8|dash\+xml|^\.?mpd$)/.test(hint) || /^video\//.test(hint) || (/^\.?[a-z0-9]+$/.test(hint) && /^(?:\.?mp4|\.?m4v|\.?webm|\.?ogv|\.?ogg|\.?mov)$/i.test(hint)))
   } catch {
     return false
   }
@@ -111,10 +136,10 @@ function validateParsedRow(row, index, { categories, canPublish, existingKeys, s
   const contentStatus = statusRaw || defaultStatus
 
   if (!['draft', 'published', 'scheduled', 'archived'].includes(contentStatus)) {
-    errors.push(`Invalid contentStatus "${row.contentStatus}".`)
+    errors.push(`Invalid contentStatus "${row.contentStatus}". Use published, draft, scheduled, or archived.`)
   }
   if (contentStatus !== 'draft' && !canPublish) {
-    errors.push('Only admins with publish permission can import non-draft titles.')
+    errors.push('Your role can only import draft titles (contentStatus = draft).')
   }
 
   const requiresPlayback = contentStatus === 'published' || contentStatus === 'scheduled'
@@ -122,8 +147,8 @@ function validateParsedRow(row, index, { categories, canPublish, existingKeys, s
   const ratingNum = row.rating ? Number(row.rating) : null
 
   if (!row.title) errors.push('Missing title.')
-  if (row.year && (!Number.isInteger(yearNum) || yearNum < 1888 || yearNum > 2200)) errors.push('Invalid year (1888–2200).')
-  if (row.rating && (!Number.isFinite(ratingNum) || ratingNum < 0 || ratingNum > 10)) errors.push('Invalid rating (0–10).')
+  if (row.year && (!Number.isInteger(yearNum) || yearNum < 1888 || yearNum > 2200)) errors.push(`Invalid year "${row.year}" (must be 1888–2200).`)
+  if (row.rating && (!Number.isFinite(ratingNum) || ratingNum < 0 || ratingNum > 10)) errors.push(`Invalid rating "${row.rating}" (must be 0–10).`)
 
   if (requiresPlayback) {
     const missing = [
@@ -137,7 +162,7 @@ function validateParsedRow(row, index, { categories, canPublish, existingKeys, s
       !row.description && 'description',
       !row.video && 'video',
     ].filter(Boolean)
-    if (missing.length) errors.push(`Missing: ${missing.join(', ')}.`)
+    if (missing.length) errors.push(`Missing required fields: ${missing.join(', ')}.`)
   }
 
   if (contentStatus === 'scheduled') {
@@ -147,27 +172,35 @@ function validateParsedRow(row, index, { categories, canPublish, existingKeys, s
     }
   }
 
-  if (!isHttpUrl(row.poster)) errors.push('Invalid poster URL.')
-  if (!isHttpUrl(row.backdrop)) errors.push('Invalid backdrop URL.')
-  if (!isHttpUrl(row.video)) errors.push('Invalid video URL.')
-  if (!isHttpUrl(row.trailer)) errors.push('Invalid trailer URL.')
+  if (!isHttpUrl(row.poster)) errors.push('Poster link must start with http:// or https://.')
+  if (!isHttpUrl(row.backdrop)) errors.push('Backdrop link must start with http:// or https://.')
+  if (!isHttpUrl(row.trailer)) errors.push('Trailer link must start with http:// or https://.')
+  if (row.video && !isValidPlaybackUrl(row.video)) errors.push(PLAYBACK_SOURCE_HELP)
 
   const matchedType = categories.length && row.type ? findCategory(categories, 'type', row.type) : row.type
   const matchedGenre = categories.length && row.genre ? findCategory(categories, 'genre', row.genre) : row.genre
   const matchedAge = categories.length && row.ageRating ? findCategory(categories, 'age', row.ageRating) : row.ageRating
 
   if (categories.length) {
-    if (row.type && !matchedType) errors.push(`Unknown type "${row.type}".`)
-    if (row.genre && !matchedGenre) errors.push(`Unknown genre "${row.genre}".`)
-    if (row.ageRating && !matchedAge) errors.push(`Unknown ageRating "${row.ageRating}".`)
+    if (row.type && !matchedType) {
+      const options = categories.filter((c) => c.kind === 'type').map((c) => c.name).join(', ')
+      errors.push(`Unknown type "${row.type}"${options ? ` (allowed: ${options})` : ''}.`)
+    }
+    if (row.genre && !matchedGenre) {
+      const options = categories.filter((c) => c.kind === 'genre').map((c) => c.name).join(', ')
+      errors.push(`Unknown genre "${row.genre}"${options ? ` (allowed: ${options})` : ''}.`)
+    }
+    if (row.ageRating && !matchedAge) {
+      const options = categories.filter((c) => c.kind === 'age').map((c) => c.name).join(', ')
+      errors.push(`Unknown ageRating "${row.ageRating}"${options ? ` (allowed: ${options})` : ''}.`)
+    }
   }
 
   const dedupeKey = `${row.title.toLowerCase().trim()}::${row.year ? Number(row.year) : ''}`
   let isDuplicate = false
   if (row.title && (existingKeys.has(dedupeKey) || seenKeys.has(dedupeKey))) {
     isDuplicate = true
-    if (skipDuplicates) warnings.push('Duplicate title & year (will skip).')
-    else warnings.push('Duplicate title & year already exists.')
+    warnings.push(skipDuplicates ? 'Duplicate title & year (will skip).' : 'Duplicate title & year already exists.')
   }
   if (row.title) seenKeys.add(dedupeKey)
 
@@ -191,32 +224,70 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
   const [fileName, setFileName] = useState('')
   const [rawRows, setRawRows] = useState([])
   const [skipDuplicates, setSkipDuplicates] = useState(true)
+  const [rowFilter, setRowFilter] = useState('all')
   const [parseError, setParseError] = useState('')
   const [importing, setImporting] = useState(false)
   const [result, setResult] = useState(null)
+  const [popup, setPopup] = useState(null)
 
   const existingKeys = useMemo(
     () => new Set(catalog.map((item) => `${String(item.title || '').toLowerCase().trim()}::${item.year ?? ''}`)),
     [catalog]
   )
 
+  // Map server outcomes by rowNumber so every row displays its live import outcome
+  const serverOutcomeMap = useMemo(() => {
+    const map = new Map()
+    if (!result) return map
+    for (const item of result.imported || []) {
+      map.set(item.row, { status: 'imported', message: `Uploaded as #${item.movie?.id ?? ''}` })
+    }
+    for (const item of result.skipped || []) {
+      map.set(item.row, { status: 'duplicate', message: item.reason || 'Skipped (duplicate).' })
+    }
+    for (const item of result.failed || []) {
+      map.set(item.row, { status: 'failed', message: item.error || 'Server rejected this row.' })
+    }
+    return map
+  }, [result])
+
   const validatedRows = useMemo(() => {
     const seenKeys = new Set()
-    return rawRows.map((row, index) => validateParsedRow(row, index, {
-      categories,
-      canPublish,
-      existingKeys,
-      seenKeys,
-      skipDuplicates,
-    }))
-  }, [rawRows, categories, canPublish, existingKeys, skipDuplicates])
+    return rawRows.map((row, index) => {
+      const base = validateParsedRow(row, index, {
+        categories,
+        canPublish,
+        existingKeys,
+        seenKeys,
+        skipDuplicates,
+      })
+      const serverOutcome = serverOutcomeMap.get(base.rowNumber)
+      if (!serverOutcome) return base
+      return {
+        ...base,
+        status: serverOutcome.status,
+        serverMessage: serverOutcome.message,
+      }
+    })
+  }, [rawRows, categories, canPublish, existingKeys, skipDuplicates, serverOutcomeMap])
 
   const counts = useMemo(() => ({
     total: validatedRows.length,
     ready: validatedRows.filter((row) => row.status === 'ready').length,
+    imported: validatedRows.filter((row) => row.status === 'imported').length,
     duplicate: validatedRows.filter((row) => row.status === 'duplicate').length,
-    invalid: validatedRows.filter((row) => row.status === 'invalid').length,
+    problem: validatedRows.filter((row) => row.status === 'invalid' || row.status === 'failed').length,
   }), [validatedRows])
+
+  const displayedRows = useMemo(() => {
+    if (rowFilter === 'ready') return validatedRows.filter((row) => row.status === 'ready')
+    if (rowFilter === 'imported') return validatedRows.filter((row) => row.status === 'imported')
+    if (rowFilter === 'duplicate') return validatedRows.filter((row) => row.status === 'duplicate')
+    if (rowFilter === 'problem') return validatedRows.filter((row) => row.status === 'invalid' || row.status === 'failed')
+    return validatedRows
+  }, [validatedRows, rowFilter])
+
+  const currentStep = result ? 3 : rawRows.length > 0 ? 2 : 1
 
   async function downloadExcelTemplate() {
     const XLSX = await import('xlsx')
@@ -243,7 +314,7 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
       ['contentStatus', 'published, draft, scheduled, archived'],
     ]
     const infoSheet = XLSX.utils.aoa_to_sheet(infoRows)
-    infoSheet['!cols'] = [{ wch: 18 }, { wch: 24 }, { wch: 68 }]
+    infoSheet['!cols'] = [{ wch: 18 }, { wch: 24 }, { wch: 70 }]
     XLSX.utils.book_append_sheet(workbook, infoSheet, 'Instructions')
 
     XLSX.writeFile(workbook, 'midnight-movies-bulk-template.xlsx')
@@ -262,16 +333,16 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
     URL.revokeObjectURL(link.href)
   }
 
-  function downloadFailureCsv() {
-    if (!result?.failed?.length) return
+  function downloadErrorReport(items) {
+    if (!items?.length) return
     const quote = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`
     const csv = [
-      ['row', 'title', 'error'].map(quote).join(','),
-      ...result.failed.map((item) => [item.row, item.title, item.error].map(quote).join(',')),
+      ['row', 'title', 'issue'].map(quote).join(','),
+      ...items.map((item) => [item.row, item.title, item.error].map(quote).join(',')),
     ].join('\r\n')
     const link = document.createElement('a')
     link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
-    link.download = 'bulk-import-errors.csv'
+    link.download = 'bulk-import-error-report.csv'
     link.click()
     URL.revokeObjectURL(link.href)
   }
@@ -280,8 +351,12 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
     if (!file) return
     setParseError('')
     setResult(null)
+    setPopup(null)
+    setRowFilter('all')
     if (!/\.(xlsx|xls|csv)$/i.test(file.name)) {
-      setParseError('Choose an Excel (.xlsx, .xls) or CSV (.csv) file.')
+      const message = 'Unsupported file type. Please upload an Excel (.xlsx, .xls) or CSV (.csv) spreadsheet.'
+      setParseError(message)
+      setPopup({ tone: 'error', title: 'Unable to read file', message, summary: null, issues: [] })
       return
     }
     try {
@@ -295,7 +370,7 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
 
       const headerRow = matrix[0].map(normalizeHeader)
       if (!headerRow.includes('title')) {
-        throw new Error('Could not find a "title" column. Download the template and keep the header names intact.')
+        throw new Error('Could not find a "title" column. Download the template and keep the header row intact.')
       }
 
       const parsed = []
@@ -317,20 +392,35 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
       setFileName(file.name)
       setRawRows(parsed)
     } catch (cause) {
+      const message = cause.message || 'Could not read that spreadsheet.'
       setFileName('')
       setRawRows([])
-      setParseError(cause.message || 'Could not read that spreadsheet.')
+      setParseError(message)
+      setPopup({ tone: 'error', title: 'Unable to read spreadsheet', message, summary: null, issues: [] })
     }
   }
 
   async function importMovies() {
     const payload = validatedRows
       .filter((row) => row.status === 'ready')
-      .map(({ errors, warnings, isDuplicate, status, ...movie }) => movie)
+      .map(({ errors, warnings, isDuplicate, status, serverMessage, ...movie }) => movie)
+    const precheckIssues = validatedRows
+      .filter((row) => row.status === 'invalid')
+      .map((row) => ({ row: row.rowNumber, title: row.title || `Row ${row.rowNumber}`, error: row.errors.join(' ') }))
+
     if (!payload.length) {
-      setParseError('No valid rows are ready to import.')
+      const message = 'No valid movies are ready to upload. Fix the highlighted rows and try again.'
+      setParseError(message)
+      setPopup({
+        tone: 'error',
+        title: 'Unable to upload',
+        message,
+        summary: { total: validatedRows.length, imported: 0, skipped: counts.duplicate, failed: precheckIssues.length },
+        issues: precheckIssues,
+      })
       return
     }
+
     setImporting(true)
     setParseError('')
     setResult(null)
@@ -340,10 +430,61 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
         body: { movies: payload, skipDuplicates },
       })
       setResult(response)
+
+      const importedCount = response.summary?.imported ?? 0
+      const skippedCount = (response.summary?.skipped ?? 0) + counts.duplicate
+      const serverFailures = response.failed || []
+      const allIssues = [...precheckIssues, ...serverFailures]
+      const tone = importedCount > 0 && allIssues.length === 0
+        ? 'success'
+        : importedCount > 0
+          ? 'warning'
+          : 'error'
+      const title = tone === 'success'
+        ? 'Bulk upload successful'
+        : tone === 'warning'
+          ? 'Uploaded with some issues'
+          : 'Unable to upload movies'
+      const message = tone === 'success'
+        ? `Successfully added ${importedCount} movie${importedCount === 1 ? '' : 's'} to your catalog.`
+        : tone === 'warning'
+          ? `Added ${importedCount} movie${importedCount === 1 ? '' : 's'}, but ${allIssues.length} item${allIssues.length === 1 ? '' : 's'} could not be uploaded. Review the exact reason for each item below.`
+          : `None of the movies could be uploaded. Review the exact problem for each item below.`
+
+      setPopup({
+        tone,
+        title,
+        message,
+        summary: { total: validatedRows.length, imported: importedCount, skipped: skippedCount, failed: allIssues.length },
+        issues: allIssues,
+      })
+
+      if (allIssues.length > 0) setRowFilter('problem')
       window.dispatchEvent(new Event('movies-updated'))
       await onImported?.()
     } catch (cause) {
-      setParseError(cause.message || 'Bulk movie import failed.')
+      const rawMessage = cause.message || 'Unknown error occurred.'
+      const friendlyReason = /404|not found/i.test(rawMessage)
+        ? 'The bulk upload API endpoint was not found (404). Make sure the Neon API function is deployed.'
+        : /401|unauthorized|sign in/i.test(rawMessage)
+          ? 'Your admin session expired (401). Please sign in again and retry.'
+          : /403|forbidden|permission/i.test(rawMessage)
+            ? 'Your account does not have permission to import movies (403).'
+            : /failed to fetch|network|cors/i.test(rawMessage)
+              ? 'Could not reach the server. Check your internet connection or CORS allowed origins.'
+              : rawMessage
+
+      setParseError(friendlyReason)
+      setPopup({
+        tone: 'error',
+        title: 'Unable to upload',
+        message: friendlyReason,
+        summary: { total: validatedRows.length, imported: 0, skipped: counts.duplicate, failed: payload.length + precheckIssues.length },
+        issues: [
+          { row: 'API', title: 'Server request failed', error: friendlyReason },
+          ...precheckIssues,
+        ],
+      })
     } finally {
       setImporting(false)
     }
@@ -352,8 +493,10 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
   function clearSheet() {
     setFileName('')
     setRawRows([])
+    setRowFilter('all')
     setParseError('')
     setResult(null)
+    setPopup(null)
   }
 
   return (
@@ -362,7 +505,7 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
         <div>
           <span className="muted-kicker">BULK EXCEL IMPORT</span>
           <h2>Bulk upload movie links &amp; details</h2>
-          <p>Download the Excel template, fill in movie details and playback/poster links, then upload `.xlsx`, `.xls`, or `.csv` to import up to 500 titles at once.</p>
+          <p>Import up to 500 movies from Excel or CSV with automatic validation, per-row error diagnostics, and a full upload summary.</p>
         </div>
         <div className="button-row">
           <button type="button" className="table-action" onClick={downloadExcelTemplate}>
@@ -374,16 +517,51 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
         </div>
       </div>
 
-      {parseError && <div className="admin-alert error" role="alert"><AlertCircle size={15} /> {parseError}</div>}
+      {/* Systematic 3-step workflow */}
+      <ol className="bulk-stepper" aria-label="Bulk upload steps">
+        <li className={currentStep >= 1 ? 'is-active' : ''}>
+          <span>1</span>
+          <div><strong>Download template</strong><small>Keep headers intact</small></div>
+        </li>
+        <li className={currentStep >= 2 ? 'is-active' : ''}>
+          <span>2</span>
+          <div><strong>Upload &amp; validate</strong><small>Check every row before import</small></div>
+        </li>
+        <li className={currentStep >= 3 ? 'is-active' : ''}>
+          <span>3</span>
+          <div><strong>Import &amp; report</strong><small>Review summary &amp; fix errors</small></div>
+        </li>
+      </ol>
+
+      {parseError && (
+        <div className="admin-alert error" role="alert">
+          <span className="bulk-alert-copy"><AlertCircle size={16} /> {parseError}</span>
+          <button type="button" aria-label="Dismiss error" onClick={() => setParseError('')}><X size={14} /></button>
+        </div>
+      )}
 
       {result && (
         <div className={`admin-alert ${result.summary?.failed ? 'error' : 'success'}`} role="status">
-          <CheckCircle2 size={15} /> Imported <strong>{result.summary?.imported ?? 0}</strong> · Skipped <strong>{result.summary?.skipped ?? 0}</strong> · Failed <strong>{result.summary?.failed ?? 0}</strong>
-          {result.failed?.length > 0 && (
-            <button type="button" className="table-action" style={{ marginLeft: 10 }} onClick={downloadFailureCsv}>
-              Download error report
+          <span className="bulk-alert-copy">
+            {result.summary?.failed ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
+            Imported <strong>{result.summary?.imported ?? 0}</strong> · Skipped <strong>{result.summary?.skipped ?? 0}</strong> · Failed <strong>{result.summary?.failed ?? 0}</strong>
+          </span>
+          <div className="button-row">
+            {result.failed?.length > 0 && (
+              <button type="button" className="table-action" onClick={() => downloadErrorReport(result.failed)}>
+                <Download size={13} /> Error CSV
+              </button>
+            )}
+            <button type="button" className="table-action" onClick={() => setPopup((current) => current || {
+              tone: result.summary?.failed ? (result.summary?.imported ? 'warning' : 'error') : 'success',
+              title: result.summary?.failed ? 'Upload report' : 'Bulk upload successful',
+              message: 'Latest import summary:',
+              summary: result.summary,
+              issues: result.failed || [],
+            })}>
+              View report popup
             </button>
-          )}
+          </div>
         </div>
       )}
 
@@ -403,10 +581,10 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
         />
         <span className="upload-center-drop-icon"><FileSpreadsheet size={20} /></span>
         <strong>{fileName || 'Drop Excel or CSV spreadsheet here'}</strong>
-        <span>Supports `.xlsx`, `.xls`, and `.csv` · Includes title, links, metadata, and status</span>
+        <span>Supports `.xlsx`, `.xls`, and `.csv` · Validates URLs, genres, ratings, and duplicates automatically</span>
         <div className="button-row">
-          <button className="button button-primary" type="button" onClick={() => inputRef.current?.click()}>
-            <Upload size={15} /> Choose spreadsheet
+          <button className="button button-primary" type="button" onClick={() => inputRef.current?.click()} disabled={importing}>
+            <Upload size={15} /> {fileName ? 'Replace spreadsheet' : 'Choose spreadsheet'}
           </button>
           {rawRows.length > 0 && (
             <button className="table-action" type="button" onClick={clearSheet} disabled={importing}>
@@ -419,12 +597,15 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
       {validatedRows.length > 0 && (
         <div className="bulk-upload-preview">
           <div className="bulk-upload-toolbar">
-            <div className="button-row">
-              <span className="panel-badge">{counts.total} rows</span>
-              <span className="role-pill active">{counts.ready} ready</span>
-              {counts.duplicate > 0 && <span className="role-pill">{counts.duplicate} duplicates</span>}
-              {counts.invalid > 0 && <span className="role-pill blocked">{counts.invalid} invalid</span>}
+            <div className="button-row bulk-filter-tabs" role="tablist" aria-label="Filter rows by validation status">
+              <Filter size={14} className="bulk-filter-icon" />
+              <button type="button" className={`bulk-filter-tab ${rowFilter === 'all' ? 'is-active' : ''}`} onClick={() => setRowFilter('all')}>All ({counts.total})</button>
+              <button type="button" className={`bulk-filter-tab ${rowFilter === 'ready' ? 'is-active' : ''}`} onClick={() => setRowFilter('ready')}>Ready ({counts.ready})</button>
+              {counts.imported > 0 && <button type="button" className={`bulk-filter-tab tone-green ${rowFilter === 'imported' ? 'is-active' : ''}`} onClick={() => setRowFilter('imported')}>Imported ({counts.imported})</button>}
+              {counts.duplicate > 0 && <button type="button" className={`bulk-filter-tab ${rowFilter === 'duplicate' ? 'is-active' : ''}`} onClick={() => setRowFilter('duplicate')}>Duplicates ({counts.duplicate})</button>}
+              {counts.problem > 0 && <button type="button" className={`bulk-filter-tab tone-red ${rowFilter === 'problem' ? 'is-active' : ''}`} onClick={() => setRowFilter('problem')}>Errors ({counts.problem})</button>}
             </div>
+
             <div className="button-row">
               <label className="cms-check">
                 <input type="checkbox" checked={skipDuplicates} onChange={(event) => setSkipDuplicates(event.target.checked)} disabled={importing} />
@@ -436,7 +617,7 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
                 disabled={importing || counts.ready === 0}
                 onClick={importMovies}
               >
-                {importing ? <><LoaderCircle size={15} className="spin" /> Importing…</> : <><Upload size={15} /> Import {counts.ready} movie{counts.ready === 1 ? '' : 's'}</>}
+                {importing ? <><LoaderCircle size={15} className="spin" /> Uploading…</> : <><Upload size={15} /> Import {counts.ready} movie{counts.ready === 1 ? '' : 's'}</>}
               </button>
             </div>
           </div>
@@ -446,56 +627,100 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
               <thead>
                 <tr>
                   <th>Row</th>
-                  <th>Check</th>
+                  <th>Status</th>
                   <th>Title</th>
                   <th>Type</th>
                   <th>Year</th>
                   <th>Genre</th>
                   <th>Age</th>
-                  <th>Status</th>
+                  <th>Visibility</th>
                   <th>Poster</th>
                   <th>Video link</th>
-                  <th>Issues</th>
+                  <th>Details / Why it failed</th>
                 </tr>
               </thead>
               <tbody>
-                {validatedRows.map((row) => (
-                  <tr key={row.rowNumber} className={row.status === 'invalid' ? 'bulk-row-invalid' : ''}>
-                    <td>{row.rowNumber}</td>
-                    <td>
-                      <span className={`role-pill ${row.status === 'ready' ? 'active' : row.status === 'invalid' ? 'blocked' : ''}`}>
-                        {row.status}
-                      </span>
-                    </td>
-                    <td><strong>{row.title || '—'}</strong></td>
-                    <td>{row.type || '—'}</td>
-                    <td>{row.year || '—'}</td>
-                    <td>{row.genre || '—'}</td>
-                    <td>{row.ageRating || '—'}</td>
-                    <td>{row.contentStatus}</td>
-                    <td className="bulk-url-cell" title={row.poster}>{row.poster ? 'OK' : '—'}</td>
-                    <td className="bulk-url-cell" title={row.video}>{row.video || '—'}</td>
-                    <td>{[...row.errors, ...row.warnings].join(' ') || 'Ready'}</td>
-                  </tr>
-                ))}
+                {displayedRows.map((row) => {
+                  const message = row.serverMessage || [...row.errors, ...row.warnings].join(' ') || 'Valid and ready to import.'
+                  const isError = row.status === 'invalid' || row.status === 'failed'
+                  return (
+                    <tr key={row.rowNumber} className={isError ? 'bulk-row-invalid' : ''}>
+                      <td>{row.rowNumber}</td>
+                      <td>
+                        <span className={`role-pill ${row.status === 'ready' || row.status === 'imported' ? 'active' : isError ? 'blocked' : ''}`}>
+                          {row.status}
+                        </span>
+                      </td>
+                      <td><strong>{row.title || '—'}</strong></td>
+                      <td>{row.type || '—'}</td>
+                      <td>{row.year || '—'}</td>
+                      <td>{row.genre || '—'}</td>
+                      <td>{row.ageRating || '—'}</td>
+                      <td>{row.contentStatus}</td>
+                      <td className="bulk-url-cell" title={row.poster}>{row.poster ? (isHttpUrl(row.poster) ? 'Valid URL' : 'Invalid URL') : '—'}</td>
+                      <td className="bulk-url-cell" title={row.video}>{row.video || '—'}</td>
+                      <td className={isError ? 'bulk-issue-cell' : 'bulk-ok-cell'}>{message}</td>
+                    </tr>
+                  )
+                })}
+                {!displayedRows.length && <tr><td colSpan="11">No rows match this filter.</td></tr>}
               </tbody>
             </table>
           </div>
         </div>
       )}
 
-      {result?.failed?.length > 0 && (
-        <div className="bulk-upload-errors">
-          <h3>Server import errors</h3>
-          <div className="admin-table-wrap">
-            <table className="admin-table">
-              <thead><tr><th>Row</th><th>Title</th><th>Reason</th></tr></thead>
-              <tbody>
-                {result.failed.map((item) => (
-                  <tr key={`${item.row}-${item.title}`}><td>{item.row}</td><td>{item.title}</td><td>{item.error}</td></tr>
-                ))}
-              </tbody>
-            </table>
+      {/* Upload Result Popup Modal */}
+      {popup && (
+        <div className="bulk-modal-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) setPopup(null) }}>
+          <div className={`bulk-modal tone-${popup.tone}`} role="dialog" aria-modal="true" aria-labelledby="bulk-modal-title">
+            <div className="bulk-modal-header">
+              <span className={`bulk-modal-icon tone-${popup.tone}`}>
+                {popup.tone === 'success' ? <CheckCircle2 size={24} /> : popup.tone === 'warning' ? <AlertTriangle size={24} /> : <XCircle size={24} />}
+              </span>
+              <div>
+                <h3 id="bulk-modal-title">{popup.title}</h3>
+                <p>{popup.message}</p>
+              </div>
+              <button type="button" className="admin-icon-action" aria-label="Close popup" onClick={() => setPopup(null)}><X size={16} /></button>
+            </div>
+
+            {popup.summary && (
+              <div className="bulk-modal-stats">
+                <div><span>Total</span><strong>{popup.summary.total ?? 0}</strong></div>
+                <div className="tone-green"><span>Imported</span><strong>{popup.summary.imported ?? 0}</strong></div>
+                <div><span>Skipped</span><strong>{popup.summary.skipped ?? 0}</strong></div>
+                <div className={popup.summary.failed ? 'tone-red' : ''}><span>Failed</span><strong>{popup.summary.failed ?? 0}</strong></div>
+              </div>
+            )}
+
+            {popup.issues?.length > 0 && (
+              <div className="bulk-modal-issues">
+                <strong>Items that could not be uploaded ({popup.issues.length})</strong>
+                <ul>
+                  {popup.issues.map((item, idx) => (
+                    <li key={`${item.row}-${item.title}-${idx}`}>
+                      <span className="bulk-issue-tag">Row {item.row}</span>
+                      <div>
+                        <b>{item.title}</b>
+                        <small>{item.error}</small>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="bulk-modal-actions">
+              {popup.issues?.length > 0 && (
+                <button type="button" className="table-action" onClick={() => downloadErrorReport(popup.issues)}>
+                  <Download size={14} /> Download error report (CSV)
+                </button>
+              )}
+              <button type="button" className="button button-primary" onClick={() => setPopup(null)}>
+                {popup.tone === 'success' ? 'Done' : 'Review & fix'}
+              </button>
+            </div>
           </div>
         </div>
       )}
