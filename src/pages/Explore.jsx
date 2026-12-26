@@ -51,7 +51,7 @@ export default function Explore({ movies, categories = [], catalogLoading, saved
   const results = useMemo(() => {
     const needle = normalizeText(query)
     return movies.filter((movie) => {
-      const matchesGenre = genre === 'All' || normalizeText(movie.genre) === normalizeText(genre)
+      const matchesGenre = genre === 'All' || String(movie.genre || '').split(',').map(normalizeText).includes(normalizeText(genre))
       const matchesType = type === 'All' || normalizeText(movie.type) === normalizeText(type)
       const matchesAge = ageRating === 'All' || normalizeText(movie.age_rating) === normalizeText(ageRating)
       const searchable = [movie.title, movie.original_title, movie.genre, movie.type, movie.description, movie.cast_names, movie.crew_names, movie.year].map(normalizeText).join(' ')

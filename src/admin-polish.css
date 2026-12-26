@@ -1400,6 +1400,136 @@
   .bulk-modal-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* Multi-genre chip picker in Create / Edit form */
+.genre-multi-field { display: grid; gap: 8px; min-width: 0; position: relative; }
+.genre-multi-label { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; color: var(--adm-text-soft); font-size: 12px; font-weight: 600; }
+.genre-multi-label small { color: var(--adm-faint); font-size: 11px; font-weight: 400; }
+.genre-chip-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--adm-border);
+  border-radius: var(--adm-radius-sm);
+  background: var(--adm-input-bg);
+}
+.genre-chip {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--adm-border);
+  border-radius: var(--adm-radius-pill);
+  background: var(--adm-surface-2);
+  color: var(--adm-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.genre-chip:hover { color: var(--adm-text); border-color: var(--adm-border-strong); }
+.genre-chip.is-selected {
+  background: var(--adm-accent-soft);
+  border-color: var(--adm-accent);
+  color: var(--adm-text);
+}
+.genre-required-proxy {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  bottom: 0;
+  left: 16px;
+}
+
+/* Organized & clickable Movie Field Options */
+.category-groups {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+}
+.category-group {
+  padding: 14px 16px;
+  border: 1px solid var(--adm-border);
+  border-radius: var(--adm-radius-md);
+  background: var(--adm-input-bg);
+}
+.category-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.category-group-head h3 {
+  margin: 0;
+  color: var(--adm-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.category-group .category-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 0;
+}
+.category-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--adm-border);
+  border-radius: var(--adm-radius-pill);
+  background: var(--adm-surface-2);
+  overflow: hidden;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.category-chip:hover { border-color: var(--adm-border-strong); }
+.category-chip.is-active {
+  border-color: var(--adm-accent);
+  background: var(--adm-accent-soft);
+}
+.category-chip-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px;
+  border: 0;
+  background: transparent;
+  color: var(--adm-text-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.category-chip-filter strong { color: var(--adm-text); font-weight: 600; }
+.category-chip-filter small { color: var(--adm-faint); font-size: 10.5px; }
+.category-count {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: var(--adm-radius-pill);
+  background: var(--adm-surface-hover);
+  color: var(--adm-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.category-chip.is-active .category-count { background: var(--adm-accent); color: #fff; }
+.category-chip-delete {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 32px;
+  border: 0;
+  border-left: 1px solid var(--adm-border);
+  background: transparent;
+  color: var(--adm-faint);
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+.category-chip-delete:hover:not(:disabled) { background: var(--adm-red-soft); color: var(--adm-red-text); }
+.category-chip-delete:disabled { opacity: 0.35; cursor: not-allowed; }
+.category-empty { color: var(--adm-faint); font-size: 12px; }
+
 /* ==========================================================================
    Popovers & Command Palette
    ========================================================================== */

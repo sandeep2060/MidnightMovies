@@ -8,7 +8,7 @@ const TEMPLATE_COLUMNS = [
   { key: 'year', label: 'year', required: 'Published / Scheduled', example1: 2026, example2: 2026, note: '4-digit release year between 1888 and 2200.' },
   { key: 'rating', label: 'rating', required: 'Published / Scheduled', example1: 8.4, example2: 7.2, note: 'Number from 0 to 10 (decimals allowed).' },
   { key: 'ageRating', label: 'ageRating', required: 'Published / Scheduled', example1: '16+', example2: '13+', note: 'Must match an existing Age Rating option.' },
-  { key: 'genre', label: 'genre', required: 'Published / Scheduled', example1: 'Thriller', example2: 'Drama', note: 'Must match an existing Genre option.' },
+  { key: 'genre', label: 'genre', required: 'Published / Scheduled', example1: 'Thriller, Drama, Action', example2: 'Drama', note: 'Single or multiple comma-separated genres matching your Genre options (e.g., Drama, Romantic, Action).' },
   { key: 'duration', label: 'duration', required: 'Published / Scheduled', example1: '2h 08m', example2: '1h 45m', note: 'Display runtime, e.g., 2h 08m or 6 Episodes.' },
   { key: 'poster', label: 'poster', required: 'Published / Scheduled', example1: 'https://example.com/posters/midnight-horizon.jpg', example2: '', note: 'Public http/https URL for the poster image.' },
   { key: 'backdrop', label: 'backdrop', required: 'Optional', example1: 'https://example.com/backdrops/midnight-horizon.jpg', example2: '', note: 'Optional http/https URL for the wide banner image.' },
@@ -128,7 +128,21 @@ const findCategory = (categories, kind, value) => {
   return categories.find((item) => item.kind === kind && item.name.toLowerCase() === target)?.name || ''
 }
 
-function validateParsedRow(row, index, { categories, canPublish, existingKeys, seenKeys, skipDuplicates }) {
+const parseGenreList = (value) => {
+  const seen = new Set()
+  const list = []
+  for (const part of String(value ?? '').split(/[,;|]|\s+\/\s+/)) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    list.push(trimmed)
+  }
+  return list
+}
+
+function validateParsedRow(row, index, { categories, canPublish, existingKeys, seenKeys, skipDuplicates, autoCreateGenres }) {
   const errors = []
   const warnings = []
   const defaultStatus = canPublish ? 'published' : 'draft'
@@ -178,17 +192,35 @@ function validateParsedRow(row, index, { categories, canPublish, existingKeys, s
   if (row.video && !isValidPlaybackUrl(row.video)) errors.push(PLAYBACK_SOURCE_HELP)
 
   const matchedType = categories.length && row.type ? findCategory(categories, 'type', row.type) : row.type
-  const matchedGenre = categories.length && row.genre ? findCategory(categories, 'genre', row.genre) : row.genre
   const matchedAge = categories.length && row.ageRating ? findCategory(categories, 'age', row.ageRating) : row.ageRating
+  const requestedGenres = parseGenreList(row.genre)
+  const matchedGenres = []
+  const newGenres = []
+  const unmatchedGenres = []
+  for (const item of requestedGenres) {
+    const canonical = categories.length ? findCategory(categories, 'genre', item) : item
+    if (canonical) {
+      matchedGenres.push(canonical)
+    } else if (autoCreateGenres && item.length <= 64) {
+      matchedGenres.push(item)
+      newGenres.push(item)
+    } else {
+      unmatchedGenres.push(item)
+    }
+  }
+  const matchedGenre = unmatchedGenres.length === 0 ? matchedGenres.join(', ') : requestedGenres.join(', ')
 
   if (categories.length) {
     if (row.type && !matchedType) {
       const options = categories.filter((c) => c.kind === 'type').map((c) => c.name).join(', ')
       errors.push(`Unknown type "${row.type}"${options ? ` (allowed: ${options})` : ''}.`)
     }
-    if (row.genre && !matchedGenre) {
+    if (newGenres.length > 0) {
+      warnings.push(`Will auto-add new genre${newGenres.length > 1 ? 's' : ''}: ${newGenres.join(', ')}.`)
+    }
+    if (unmatchedGenres.length > 0) {
       const options = categories.filter((c) => c.kind === 'genre').map((c) => c.name).join(', ')
-      errors.push(`Unknown genre "${row.genre}"${options ? ` (allowed: ${options})` : ''}.`)
+      errors.push(`Unknown genre${unmatchedGenres.length > 1 ? 's' : ''} ${unmatchedGenres.map((g) => `"${g}"`).join(', ')}${options ? ` (allowed: ${options})` : ''}.`)
     }
     if (row.ageRating && !matchedAge) {
       const options = categories.filter((c) => c.kind === 'age').map((c) => c.name).join(', ')
@@ -224,6 +256,7 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
   const [fileName, setFileName] = useState('')
   const [rawRows, setRawRows] = useState([])
   const [skipDuplicates, setSkipDuplicates] = useState(true)
+  const [autoCreateGenres, setAutoCreateGenres] = useState(true)
   const [rowFilter, setRowFilter] = useState('all')
   const [parseError, setParseError] = useState('')
   const [importing, setImporting] = useState(false)
@@ -260,6 +293,7 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
         existingKeys,
         seenKeys,
         skipDuplicates,
+        autoCreateGenres,
       })
       const serverOutcome = serverOutcomeMap.get(base.rowNumber)
       if (!serverOutcome) return base
@@ -269,7 +303,7 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
         serverMessage: serverOutcome.message,
       }
     })
-  }, [rawRows, categories, canPublish, existingKeys, skipDuplicates, serverOutcomeMap])
+  }, [rawRows, categories, canPublish, existingKeys, skipDuplicates, autoCreateGenres, serverOutcomeMap])
 
   const counts = useMemo(() => ({
     total: validatedRows.length,
@@ -427,7 +461,7 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
     try {
       const response = await apiRequest('/admin/movies/bulk', {
         method: 'POST',
-        body: { movies: payload, skipDuplicates },
+        body: { movies: payload, skipDuplicates, autoCreateGenres },
       })
       setResult(response)
 
@@ -608,8 +642,12 @@ export default function BulkMovieUpload({ catalog = [], categories = [], canPubl
 
             <div className="button-row">
               <label className="cms-check">
+                <input type="checkbox" checked={autoCreateGenres} onChange={(event) => setAutoCreateGenres(event.target.checked)} disabled={importing} />
+                Auto-add new genres
+              </label>
+              <label className="cms-check">
                 <input type="checkbox" checked={skipDuplicates} onChange={(event) => setSkipDuplicates(event.target.checked)} disabled={importing} />
-                Skip duplicates (same title &amp; year)
+                Skip duplicates
               </label>
               <button
                 type="button"

@@ -253,7 +253,7 @@ function validPlaybackUrl(value) {
 
 const playbackSourceHelp = 'Use a direct video file, HLS (.m3u8), MPEG-DASH (.mpd), or an official YouTube/Vimeo link. Signed media URLs can include a format or MIME type hint.'
 
-async function prepareMovieInput(body, defaultStatus = 'published') {
+async function prepareMovieInput(body, defaultStatus = 'published', options = {}) {
   const contentStatus = body?.contentStatus ?? defaultStatus
   if (!['draft', 'published', 'scheduled', 'archived'].includes(contentStatus)) return { error: 'Choose a valid content status.' }
   const title = typeof body?.title === 'string' ? body.title.trim() : ''
@@ -297,7 +297,10 @@ async function prepareMovieInput(body, defaultStatus = 'published') {
   if (!validMediaUrl(video) || !validMediaUrl(trailer) || !validMediaUrl(poster) || !validMediaUrl(backdrop)) return { error: 'Artwork, playback, trailer, and backdrop links must use http or https.' }
   if (video && !validPlaybackUrl(video)) return { error: playbackSourceHelp }
 
-  const categories = await resolveMovieCategories(rawType, rawGenre, rawAgeRating)
+  const categories = await resolveMovieCategories(rawType, rawGenre, rawAgeRating, options)
+  if (categories.unmatched_genres?.length) {
+    return { error: `Unknown genre${categories.unmatched_genres.length > 1 ? 's' : ''}: ${categories.unmatched_genres.map((g) => `"${g}"`).join(', ')}. Use comma-separated genres from your existing options.` }
+  }
   const missingCategories = [
     (requiresPlayback || rawType) && !categories.type_name && 'type',
     (requiresPlayback || rawGenre) && !categories.genre_name && 'genre',
@@ -313,13 +316,61 @@ async function prepareMovieInput(body, defaultStatus = 'published') {
   } }
 }
 
-async function resolveMovieCategories(type, genre, ageRating) {
-  const result = await pool.query(`SELECT
-      (SELECT name FROM public.movie_categories WHERE kind='type' AND lower(trim(name))=lower(trim($1)) LIMIT 1) AS type_name,
-      (SELECT name FROM public.movie_categories WHERE kind='genre' AND lower(trim(name))=lower(trim($2)) LIMIT 1) AS genre_name,
-      (SELECT name FROM public.movie_categories WHERE kind='age' AND minimum_age IS NOT NULL AND lower(trim(name))=lower(trim($3)) LIMIT 1) AS age_name`,
-  [String(type ?? ''), String(genre ?? ''), String(ageRating ?? '')])
-  return result.rows[0]
+function parseGenreList(value) {
+  const seen = new Set()
+  const genres = []
+  for (const part of String(value ?? '').split(/[,;|]|\s+\/\s+/)) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    genres.push(trimmed)
+  }
+  return genres
+}
+
+async function resolveMovieCategories(type, genre, ageRating, { autoCreateGenres = false } = {}) {
+  const requestedGenres = parseGenreList(genre)
+  const [baseResult, genreResult] = await Promise.all([
+    pool.query(`SELECT
+        (SELECT name FROM public.movie_categories WHERE kind='type' AND lower(trim(name))=lower(trim($1)) LIMIT 1) AS type_name,
+        (SELECT name FROM public.movie_categories WHERE kind='age' AND minimum_age IS NOT NULL AND lower(trim(name))=lower(trim($2)) LIMIT 1) AS age_name`,
+    [String(type ?? ''), String(ageRating ?? '')]),
+    pool.query(`SELECT name, kind FROM public.movie_categories`),
+  ])
+  const genreLookup = new Map(
+    genreResult.rows
+      .filter((row) => row.kind === 'genre')
+      .map((row) => [row.name.trim().toLowerCase(), row.name])
+  )
+  const allNames = new Set(genreResult.rows.map((row) => row.name.trim().toLowerCase()))
+  const matchedGenres = []
+  const unmatchedGenres = []
+  for (const item of requestedGenres) {
+    const key = item.toLowerCase()
+    const canonical = genreLookup.get(key)
+    if (canonical) {
+      matchedGenres.push(canonical)
+    } else if (autoCreateGenres && item.length <= 64 && !allNames.has(key)) {
+      const inserted = await pool.query(
+        `INSERT INTO public.movie_categories (name, kind, minimum_age) VALUES ($1, 'genre', NULL) ON CONFLICT (name) DO NOTHING RETURNING name`,
+        [item]
+      )
+      const savedName = inserted.rows[0]?.name || item
+      genreLookup.set(key, savedName)
+      allNames.add(key)
+      matchedGenres.push(savedName)
+    } else {
+      unmatchedGenres.push(item)
+    }
+  }
+  return {
+    type_name: baseResult.rows[0]?.type_name ?? null,
+    age_name: baseResult.rows[0]?.age_name ?? null,
+    genre_name: requestedGenres.length > 0 && unmatchedGenres.length === 0 ? matchedGenres.join(', ') : null,
+    unmatched_genres: unmatchedGenres,
+  }
 }
 
 async function approximateLocation(request) {
@@ -620,6 +671,7 @@ async function handle(request) {
     const body = await readJson(request)
     const rows = Array.isArray(body?.movies) ? body.movies : []
     const skipDuplicates = body?.skipDuplicates !== false
+    const autoCreateGenres = body?.autoCreateGenres !== false
     if (!rows.length) return error('Upload at least one movie row to import.')
     if (rows.length > 500) return error('Bulk import supports up to 500 movies per upload.')
 
@@ -655,7 +707,7 @@ async function handle(request) {
         scheduledFor: raw.scheduledFor == null ? '' : String(raw.scheduledFor),
       }
       const labelTitle = normalized.title.trim() || `Row ${rowNumber}`
-      const prepared = await prepareMovieInput(normalized, defaultStatus)
+      const prepared = await prepareMovieInput(normalized, defaultStatus, { autoCreateGenres })
       if (prepared.error) {
         failed.push({ row: rowNumber, title: labelTitle, error: prepared.error })
         continue
@@ -762,7 +814,7 @@ async function handle(request) {
   if (request.method === 'GET' && path === '/admin/categories') {
     const result = await pool.query(`SELECT c.name, c.kind, c.minimum_age,
       count(m.id)::integer AS movies FROM public.movie_categories c
-      LEFT JOIN public.movies m ON (c.kind='genre' AND m.genre=c.name) OR (c.kind='type' AND m.type=c.name) OR (c.kind='age' AND m.age_rating=c.name)
+      LEFT JOIN public.movies m ON (c.kind='genre' AND lower(c.name) = ANY(SELECT lower(trim(g)) FROM unnest(string_to_array(coalesce(m.genre, ''), ',')) AS g)) OR (c.kind='type' AND m.type=c.name) OR (c.kind='age' AND m.age_rating=c.name)
       GROUP BY c.name, c.kind, c.minimum_age ORDER BY c.kind, lower(c.name)`)
     return json({ categories: result.rows })
   }

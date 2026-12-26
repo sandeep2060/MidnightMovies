@@ -11,6 +11,19 @@ import BulkMovieUpload from '../components/BulkMovieUpload'
 const blankMovie = { title: '', type: 'Movie', year: '', rating: '', ageRating: '16+', genre: '', duration: '', poster: '', backdrop: '', video: '', trailer: '', castNames: '', crewNames: '', description: '', contentStatus: 'published', scheduledFor: '' }
 const newMovieDraft = (canPublish) => ({ ...blankMovie, contentStatus: canPublish ? 'published' : 'draft' })
 const matchingCategory = (value, categories) => categories.find((category) => category.toLowerCase() === String(value || '').trim().toLowerCase()) || ''
+const parseGenres = (value) => {
+  const seen = new Set()
+  const list = []
+  for (const part of String(value ?? '').split(',')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    list.push(trimmed)
+  }
+  return list
+}
 const adminNavGroups = [
   { key: 'main', label: 'Main', items: [{ key: 'overview', label: 'Dashboard', to: '/admin', icon: Activity, permission: 'analytics.read' }] },
   { key: 'content', label: 'Content', items: [
@@ -118,6 +131,8 @@ export default function Admin() {
   const [userFilter, setUserFilter] = useState('')
   const [catalogFilter, setCatalogFilter] = useState('')
   const [catalogType, setCatalogType] = useState('All')
+  const [catalogGenre, setCatalogGenre] = useState('All')
+  const [catalogAge, setCatalogAge] = useState('All')
   const [catalogStatus, setCatalogStatus] = useState('All')
   const [catalogSort, setCatalogSort] = useState('title')
   const [selectedMovies, setSelectedMovies] = useState([])
@@ -219,7 +234,7 @@ export default function Admin() {
       setMovie((current) => ({
         ...current,
         type: matchingCategory(current.type, types) || types[0] || '',
-        genre: current.genre ? matchingCategory(current.genre, genres) || genres[0] || '' : '',
+        genre: current.genre ? parseGenres(current.genre).map((g) => matchingCategory(g, genres)).filter(Boolean).join(', ') : '',
         ageRating: matchingCategory(current.ageRating, ageRatings) || ageRatings[0] || '',
       }))
       if (results.movies) setCatalog(results.movies.movies || [])
@@ -307,10 +322,12 @@ export default function Admin() {
 
   const visibleCatalog = useMemo(() => catalog
     .filter((item) => catalogType === 'All' || item.type === catalogType)
+    .filter((item) => catalogGenre === 'All' || parseGenres(item.genre).some((g) => g.toLowerCase() === catalogGenre.toLowerCase()))
+    .filter((item) => catalogAge === 'All' || item.age_rating === catalogAge)
     .filter((item) => catalogStatus === 'All' || (item.content_status || 'published') === catalogStatus)
     .filter((item) => `${item.id} ${item.title} ${item.genre} ${item.year}`.toLowerCase().includes(catalogFilter.toLowerCase().trim()))
     .sort((a, b) => catalogSort === 'year' ? Number(b.year) - Number(a.year) : catalogSort === 'rating' ? Number(b.rating) - Number(a.rating) : a.title.localeCompare(b.title)),
-  [catalog, catalogFilter, catalogSort, catalogStatus, catalogType])
+  [catalog, catalogAge, catalogFilter, catalogGenre, catalogSort, catalogStatus, catalogType])
 
   const commandResults = useMemo(() => {
     const query = commandQuery.trim().toLocaleLowerCase()
@@ -551,9 +568,61 @@ export default function Admin() {
       <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Search term</th><th>User</th><th>Email</th><th>Searches</th><th>Most recent</th></tr></thead><tbody>{searches.map((search, index) => <tr key={`${search.user_id}-${search.query}-${index}`}><td>{search.query}</td><td>{search.name || '—'}</td><td>{search.email}</td><td>{search.searches}</td><td>{dateTime(search.last_searched)}</td></tr>)}{!searches.length && <tr><td colSpan="5">Search trends will appear as signed-in users search the catalog.</td></tr>}</tbody></table></div>
     </section>)}
 
-    {activeSection === 'content' && (<>     <section className="admin-panel" id="admin-content"><div className="panel-heading"><div><span className="muted-kicker">DYNAMIC DROPDOWN OPTIONS</span><h2>Movie field options</h2><p>Add types, genres, and age ratings. Age ratings include a minimum age.</p></div><span className="publish-icon"><Tags size={17}/></span></div>
-      {can('taxonomy.manage') ? <form className="category-form" onSubmit={saveCategory}><select aria-label="Field option type" value={categoryKind} onChange={(event) => setCategoryKind(event.target.value)}><option value="type">Type</option><option value="genre">Genre</option><option value="age">Age rating</option></select><input aria-label="New category name" value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Option name" maxLength={64} required/>{categoryKind === 'age' && <label className="minimum-age-field">Min age<input aria-label="Minimum age" type="number" min="0" max="120" value={categoryMinimumAge} onChange={(event) => setCategoryMinimumAge(event.target.value)} required/></label>}<button className="button button-primary"><Plus size={14}/> Add option</button></form> : <p className="admin-footnote">Field options are managed by administrators. You can edit titles using the available options.</p>}
-      <div className="category-list">{categories.map((category) => <span key={`${category.kind}-${category.name}`} className="category-item"><b>{category.kind}:</b> {category.name}{category.kind === 'age' && <small>{category.minimum_age}+ minimum</small>}<small>{category.movies} titles</small>{can('taxonomy.manage') && <button aria-label={`Delete ${category.name}`} onClick={() => deleteCategory(category)} disabled={Number(category.movies) > 0}><Trash2 size={13}/></button>}</span>)}</div>
+    {activeSection === 'content' && (<>     <section className="admin-panel" id="admin-content"><div className="panel-heading"><div><span className="muted-kicker">DYNAMIC DROPDOWN OPTIONS</span><h2>Movie field options</h2><p>Organized by category. Click any option to filter matching titles in the Catalog below.</p></div><div className="button-row">{(catalogType !== 'All' || catalogGenre !== 'All' || catalogAge !== 'All') && <button type="button" className="table-action" onClick={() => { setCatalogType('All'); setCatalogGenre('All'); setCatalogAge('All') }}>Clear filter</button>}<span className="publish-icon"><Tags size={17}/></span></div></div>
+      {can('taxonomy.manage') ? <form className="category-form" onSubmit={saveCategory}><select aria-label="Field option type" value={categoryKind} onChange={(event) => setCategoryKind(event.target.value)}><option value="type">Type</option><option value="genre">Genre</option><option value="age">Age rating</option></select><input aria-label="New category name" value={categoryName} onChange={(event) => setCategoryName(event.target.value)} placeholder="Option name (e.g. Action, Romance)" maxLength={64} required/>{categoryKind === 'age' && <label className="minimum-age-field">Min age<input aria-label="Minimum age" type="number" min="0" max="120" value={categoryMinimumAge} onChange={(event) => setCategoryMinimumAge(event.target.value)} required/></label>}<button className="button button-primary"><Plus size={14}/> Add option</button></form> : <p className="admin-footnote">Field options are managed by administrators. You can edit titles using the available options.</p>}
+      <div className="category-groups">
+        {[
+          { kind: 'type', label: 'Types', activeValue: catalogType, onPick: (name) => setCatalogType((v) => v === name ? 'All' : name) },
+          { kind: 'genre', label: 'Genres', activeValue: catalogGenre, onPick: (name) => setCatalogGenre((v) => v === name ? 'All' : name) },
+          { kind: 'age', label: 'Age ratings', activeValue: catalogAge, onPick: (name) => setCatalogAge((v) => v === name ? 'All' : name) },
+        ].map((group) => {
+          const items = categories.filter((c) => c.kind === group.kind)
+          return (
+            <div className="category-group" key={group.kind}>
+              <div className="category-group-head">
+                <h3>{group.label}</h3>
+                <span className="panel-badge">{items.length}</span>
+              </div>
+              <div className="category-list">
+                {items.map((category) => {
+                  const isActive = group.activeValue === category.name
+                  return (
+                    <span key={`${category.kind}-${category.name}`} className={`category-chip ${isActive ? 'is-active' : ''}`}>
+                      <button
+                        type="button"
+                        className="category-chip-filter"
+                        aria-pressed={isActive}
+                        title={`Filter catalog by ${group.label.toLowerCase().replace(/s$/, '')}: ${category.name}`}
+                        onClick={() => {
+                          group.onPick(category.name)
+                          document.getElementById('admin-catalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                        }}
+                      >
+                        <strong>{category.name}</strong>
+                        {category.kind === 'age' && <small>{category.minimum_age}+</small>}
+                        <span className="category-count">{category.movies}</span>
+                      </button>
+                      {can('taxonomy.manage') && (
+                        <button
+                          type="button"
+                          className="category-chip-delete"
+                          aria-label={`Delete ${category.name}`}
+                          onClick={() => deleteCategory(category)}
+                          disabled={Number(category.movies) > 0}
+                          title={Number(category.movies) > 0 ? 'Remove this option from titles before deleting' : `Delete ${category.name}`}
+                        >
+                          <Trash2 size={13}/>
+                        </button>
+                      )}
+                    </span>
+                  )
+                })}
+                {!items.length && <small className="category-empty">No {group.label.toLowerCase()} yet.</small>}
+              </div>
+            </div>
+          )
+        })}
+      </div>
     </section>
 
     {(can('catalog.write') || editingId) &&
@@ -566,7 +635,40 @@ export default function Admin() {
         <label>Release year<input type="number" min="1888" max="2200" value={movie.year} onChange={(e) => setMovie({ ...movie, year: e.target.value })} required={requiresPublicMetadata}/></label>
         <label>Rating<input type="number" min="0" max="10" step="0.1" value={movie.rating} onChange={(e) => setMovie({ ...movie, rating: e.target.value })} required={requiresPublicMetadata}/></label>
         <label>Age rating<select value={movie.ageRating || ''} onChange={(e) => setMovie({ ...movie, ageRating: e.target.value })} required={requiresPublicMetadata}><option value="">Choose age rating</option>{categories.filter((category) => category.kind === 'age').map((category) => <option key={category.name}>{category.name}</option>)}</select></label>
-        <label>Genre<select value={movie.genre || ''} onChange={(e) => setMovie({ ...movie, genre: e.target.value })} required={requiresPublicMetadata}><option value="">Choose genre</option>{categories.filter((category) => category.kind === 'genre').map((category) => <option key={category.name}>{category.name}</option>)}</select></label>
+        <div className="form-span-2 genre-multi-field">
+          <span className="genre-multi-label">Genres <small>{movie.genre ? `Selected: ${movie.genre}` : 'Select one or more (stored comma-separated)'}</small></span>
+          <div className="genre-chip-picker" role="group" aria-label="Select one or more genres">
+            {categories.filter((category) => category.kind === 'genre').map((category) => {
+              const selected = parseGenres(movie.genre)
+              const isSelected = selected.some((g) => g.toLowerCase() === category.name.toLowerCase())
+              return (
+                <button
+                  key={category.name}
+                  type="button"
+                  aria-pressed={isSelected}
+                  className={`genre-chip ${isSelected ? 'is-selected' : ''}`}
+                  onClick={() => {
+                    const next = isSelected
+                      ? selected.filter((g) => g.toLowerCase() !== category.name.toLowerCase())
+                      : [...selected, category.name]
+                    setMovie({ ...movie, genre: next.join(', ') })
+                  }}
+                >
+                  {category.name}
+                </button>
+              )
+            })}
+          </div>
+          <input
+            type="text"
+            className="genre-required-proxy"
+            tabIndex={-1}
+            aria-hidden="true"
+            value={movie.genre || ''}
+            onChange={(e) => setMovie({ ...movie, genre: e.target.value })}
+            required={requiresPublicMetadata}
+          />
+        </div>
         <label>Duration<input value={movie.duration || ''} onChange={(e) => setMovie({ ...movie, duration: e.target.value })} placeholder="2h 10m or 3 Seasons" required={requiresPublicMetadata}/></label>
         <div className="form-span-2"><UploadDropzone label="Poster image" accept="image/*" file={posterFile} currentUrl={movie.poster} previewKind="image" helper="Drop an image or browse. PNG, JPG, WebP · up to 8 MB." disabled={busy} onSelect={setPosterFile}/></div>
         <label className="form-span-2">Or poster URL<input type="url" value={movie.poster || ''} onChange={(e) => setMovie({ ...movie, poster: e.target.value })} placeholder="https://…" required={!posterFile && requiresPublicMetadata}/></label>
@@ -583,8 +685,8 @@ export default function Admin() {
 
     {can('catalog.write') && <BulkMovieUpload catalog={catalog} categories={categories} canPublish={can('catalog.publish')} onImported={load}/>}
 
-    <section className="admin-panel"><div className="panel-heading"><div><span className="muted-kicker">ALL TITLES</span><h2>Catalog</h2></div><div className="button-row">{can('catalog.delete') && selectedMovies.length > 0 && <button type="button" className="table-action danger" disabled={busy} onClick={deleteSelectedMovies}><Trash2 size={13}/> Delete {selectedMovies.length} selected</button>}<button type="button" className="table-action" onClick={() => exportCsv('catalog.csv', visibleCatalog)}>Export CSV</button><span className="panel-badge">{visibleCatalog.length} of {catalog.length} titles</span></div></div>
-      <div className="catalog-toolbar"><label className="admin-filter"><Search size={15}/><input value={catalogFilter} onChange={(event) => { setCatalogFilter(event.target.value); setGlobalSearch(event.target.value) }} placeholder="Search by title, ID, genre, or year"/></label><select aria-label="Filter catalog by type" value={catalogType} onChange={(event) => setCatalogType(event.target.value)}><option value="All">All types</option>{categories.filter((item) => item.kind === 'type').map((item) => <option key={item.name}>{item.name}</option>)}</select><select aria-label="Filter catalog by status" value={catalogStatus} onChange={(event) => setCatalogStatus(event.target.value)}><option value="All">All statuses</option><option value="published">Published</option><option value="draft">Draft</option><option value="scheduled">Scheduled</option><option value="archived">Archived</option></select><button className="table-action" onClick={() => setCatalogSort((value) => value === 'title' ? 'year' : value === 'year' ? 'rating' : 'title')}><ArrowUpDown size={13}/> Sort: {catalogSort}</button></div>
+    <section className="admin-panel" id="admin-catalog"><div className="panel-heading"><div><span className="muted-kicker">ALL TITLES</span><h2>Catalog</h2></div><div className="button-row">{can('catalog.delete') && selectedMovies.length > 0 && <button type="button" className="table-action danger" disabled={busy} onClick={deleteSelectedMovies}><Trash2 size={13}/> Delete {selectedMovies.length} selected</button>}<button type="button" className="table-action" onClick={() => exportCsv('catalog.csv', visibleCatalog)}>Export CSV</button><span className="panel-badge">{visibleCatalog.length} of {catalog.length} titles</span></div></div>
+      <div className="catalog-toolbar"><label className="admin-filter"><Search size={15}/><input value={catalogFilter} onChange={(event) => { setCatalogFilter(event.target.value); setGlobalSearch(event.target.value) }} placeholder="Search by title, ID, genre, or year"/></label><select aria-label="Filter catalog by type" value={catalogType} onChange={(event) => setCatalogType(event.target.value)}><option value="All">All types</option>{categories.filter((item) => item.kind === 'type').map((item) => <option key={item.name}>{item.name}</option>)}</select><select aria-label="Filter catalog by genre" value={catalogGenre} onChange={(event) => setCatalogGenre(event.target.value)}><option value="All">All genres</option>{categories.filter((item) => item.kind === 'genre').map((item) => <option key={item.name}>{item.name}</option>)}</select><select aria-label="Filter catalog by age rating" value={catalogAge} onChange={(event) => setCatalogAge(event.target.value)}><option value="All">All ages</option>{categories.filter((item) => item.kind === 'age').map((item) => <option key={item.name}>{item.name}</option>)}</select><select aria-label="Filter catalog by status" value={catalogStatus} onChange={(event) => setCatalogStatus(event.target.value)}><option value="All">All statuses</option><option value="published">Published</option><option value="draft">Draft</option><option value="scheduled">Scheduled</option><option value="archived">Archived</option></select><button className="table-action" onClick={() => setCatalogSort((value) => value === 'title' ? 'year' : value === 'year' ? 'rating' : 'title')}><ArrowUpDown size={13}/> Sort: {catalogSort}</button></div>
       <div className="admin-table-wrap"><table className="admin-table"><thead><tr>{can('catalog.delete') && <th><input type="checkbox" aria-label="Select all filtered titles" checked={visibleCatalog.length > 0 && visibleCatalog.every((item) => selectedMovies.includes(item.id))} onChange={(event) => setSelectedMovies(event.target.checked ? [...new Set([...selectedMovies, ...visibleCatalog.map((item) => item.id)])] : selectedMovies.filter((id) => !visibleCatalog.some((item) => item.id === id)))}/></th>}<th>Title</th><th>Type</th><th>Year</th><th>Category</th><th>Status</th><th>Rating</th><th>Playback</th><th>Actions</th></tr></thead><tbody>{visibleCatalog.map((item) => <tr key={item.id}>{can('catalog.delete') && <td><input type="checkbox" aria-label={`Select ${item.title}`} checked={selectedMovies.includes(item.id)} onChange={(event) => setSelectedMovies(event.target.checked ? [...selectedMovies, item.id] : selectedMovies.filter((id) => id !== item.id))}/></td>}<td><span className="catalog-title-cell">{item.poster && <img src={item.poster} alt=""/>}<span>{item.title}<small>#{item.id}</small></span></span></td><td>{item.type || '—'}</td><td>{item.year || '—'}</td><td>{item.genre || '—'}</td><td><span className={`role-pill ${item.content_status || 'published'}`}>{item.content_status || 'published'}</span>{item.scheduled_for && <small>{dateTime(item.scheduled_for)}</small>}</td><td>{item.rating ?? '—'}</td><td>{item.video ? 'Ready' : 'Missing'}</td><td><div className="button-row"><button className="table-action" onClick={() => { setMovie({ title:item.title,type:item.type || '',year:item.year == null ? '' : String(item.year),rating:item.rating == null ? '' : String(item.rating),ageRating:item.age_rating || '',genre:item.genre || '',duration:item.duration || '',poster:item.poster || '',backdrop:item.backdrop || '',video:item.video || '',trailer:item.trailer || '',castNames:item.cast_names || '',crewNames:item.crew_names || '',description:item.description || '',contentStatus:item.content_status || 'published',scheduledFor:localDateTime(item.scheduled_for) }); setEditingId(item.id); window.scrollTo({top:document.querySelector('.publish-panel')?.getBoundingClientRect().top + window.scrollY - 90,behavior:'smooth'}) }}>Edit</button>{can('catalog.delete') && <button className="table-action danger" onClick={() => deleteMovie(item)}><Trash2 size={13}/> Delete</button>}</div></td></tr>)}{!visibleCatalog.length && <tr><td colSpan={can('catalog.delete') ? 9 : 8}>No titles match these filters.</td></tr>}</tbody></table></div>
     </section>
  </>)}
