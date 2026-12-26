@@ -389,7 +389,7 @@ export default function Admin() {
           </section>
         })}
       </nav>
-      <div className="admin-sidebar-bottom"><span className="admin-live-dot"/> Neon CMS</div>
+      <div className="admin-sidebar-bottom"><span className="admin-sidebar-status"><span className="admin-live-dot"/> Neon CMS</span><span className="admin-sidebar-role">{role.replaceAll('_', ' ')}</span></div>
     </aside>
     <main className="admin-main">
       <div className="admin-topline">
@@ -423,21 +423,31 @@ export default function Admin() {
           <button className="button button-ghost admin-refresh" onClick={load} disabled={loadingData}><RefreshCw size={15} className={loadingData ? 'spin' : ''}/> Refresh</button>
         </div>
       </div>
-    <div className="admin-heading"><div><span className="muted-kicker">MIDNIGHT MOVIES / CONTROL ROOM</span><h1>{pageTitle}<span className="red-period">.</span></h1><p>Welcome, {user.name || user.email}. Review {pageTitle.toLowerCase()} information.</p></div></div>
+    <div className="admin-heading"><div><span className="muted-kicker">MIDNIGHT MOVIES / CONTROL ROOM</span><h1>{pageTitle}<span className="red-period">.</span></h1><p>Welcome back, {user.name || user.email}. Systematic overview of your {pageTitle.toLowerCase()} workspace.</p></div><div className="admin-heading-meta">{can('catalog.read') && <span className="panel-badge">{catalog.length.toLocaleString()} titles</span>}{can('users.read') && <span className="panel-badge">{users.length.toLocaleString()} users</span>}{can('analytics.read') && <span className="panel-badge">Period: {period}</span>}</div></div>
     {error && <div className="admin-alert error">{error}</div>}{notice && <div className="admin-alert success">{notice}<button aria-label="Dismiss message" onClick={() => setNotice('')}><X size={14}/></button></div>}
-    {activeSection === 'overview' && (    <section className="admin-stats" id="admin-overview">
-      <article className="admin-stat"><span><Film size={17}/> Movies</span><strong>{Number(summary.movies).toLocaleString()}</strong><small>catalog titles</small></article>
-      <article className="admin-stat"><span><ListVideo size={17}/> Series</span><strong>{Number(summary.series).toLocaleString()}</strong><small>catalog titles</small></article>
-      <article className="admin-stat"><span><Film size={17}/> Published</span><strong>{Number(summary.published_titles).toLocaleString()}</strong><small>visible in the public catalog</small></article>
-      <article className="admin-stat"><span><Clock3 size={17}/> Drafts</span><strong>{Number(summary.draft_titles).toLocaleString()}</strong><small>not visible to viewers</small></article>
-      <article className="admin-stat"><span><Clock3 size={17}/> Scheduled</span><strong>{Number(summary.scheduled_titles).toLocaleString()}</strong><small>waiting for release time</small></article>
-      <article className="admin-stat"><span><Film size={17}/> Archived</span><strong>{Number(summary.archived_titles).toLocaleString()}</strong><small>hidden from the catalog</small></article>
-      <article className="admin-stat"><span><Users size={17}/> Registered users</span><strong>{Number(summary.registered_users).toLocaleString()}</strong><small>Neon Auth accounts</small></article>
-      <article className="admin-stat"><span><Users size={17}/> Active viewers</span><strong>{Number(summary.viewers).toLocaleString()}</strong><small>in selected period</small></article>
-      <article className="admin-stat"><span><Activity size={17}/> Preview opens</span><strong>{Number(summary.views).toLocaleString()}</strong><small>title page sessions</small></article>
-      <article className="admin-stat"><span><Clock3 size={17}/> Active sessions</span><strong>{Number(summary.active_sessions).toLocaleString()}</strong><small>heartbeat in last 5 minutes</small></article>
-      <article className="admin-stat"><span><Clock3 size={17}/> Watch time</span><strong>{watchTime(summary.active_seconds)}</strong><small>in selected period</small></article>
-    </section>)}
+    {activeSection === 'overview' && (<div id="admin-overview">
+      <div className="admin-stats-group">
+        <div className="admin-stats-group-header"><h3>Catalog health</h3><span className="panel-badge">{Number(summary.movies) + Number(summary.series)} total titles</span></div>
+        <section className="admin-stats">
+          <article className="admin-stat tone-accent"><span><Film size={16}/> Movies</span><strong>{Number(summary.movies).toLocaleString()}</strong><small>feature films</small></article>
+          <article className="admin-stat tone-blue"><span><ListVideo size={16}/> Series</span><strong>{Number(summary.series).toLocaleString()}</strong><small>episodic shows</small></article>
+          <article className="admin-stat tone-green"><span><Film size={16}/> Published</span><strong>{Number(summary.published_titles).toLocaleString()}</strong><small>live in public catalog</small></article>
+          <article className="admin-stat"><span><Clock3 size={16}/> Drafts</span><strong>{Number(summary.draft_titles).toLocaleString()}</strong><small>private in studio</small></article>
+          <article className="admin-stat tone-blue"><span><Clock3 size={16}/> Scheduled</span><strong>{Number(summary.scheduled_titles).toLocaleString()}</strong><small>queued for release</small></article>
+          <article className="admin-stat tone-amber"><span><Film size={16}/> Archived</span><strong>{Number(summary.archived_titles).toLocaleString()}</strong><small>hidden from catalog</small></article>
+        </section>
+      </div>
+      <div className="admin-stats-group">
+        <div className="admin-stats-group-header"><h3>Audience &amp; streaming</h3><span className="panel-badge">Last {period}</span></div>
+        <section className="admin-stats admin-stats-audience">
+          <article className="admin-stat tone-blue"><span><Users size={16}/> Registered users</span><strong>{Number(summary.registered_users).toLocaleString()}</strong><small>Neon Auth accounts</small></article>
+          <article className="admin-stat tone-green"><span><Users size={16}/> Active viewers</span><strong>{Number(summary.viewers).toLocaleString()}</strong><small>unique in period</small></article>
+          <article className="admin-stat tone-accent"><span><Activity size={16}/> Preview opens</span><strong>{Number(summary.views).toLocaleString()}</strong><small>title page sessions</small></article>
+          <article className="admin-stat tone-green"><span><Clock3 size={16}/> Active sessions</span><strong>{Number(summary.active_sessions).toLocaleString()}</strong><small>heartbeat in last 5m</small></article>
+          <article className="admin-stat tone-accent is-highlight"><span><Clock3 size={16}/> Total watch time</span><strong>{watchTime(summary.active_seconds)}</strong><small>cumulative in period</small></article>
+        </section>
+      </div>
+    </div>)}
 
     {(activeSection === 'overview' || activeSection === 'analytics') && (    <div className="admin-columns" id="admin-analytics">
       <section className="admin-panel analytics-panel"><div className="panel-heading"><div><span className="muted-kicker">VIEWING PREVIEW SESSIONS</span><h2>Activity trend</h2></div><div className="button-row"><select className="admin-period" aria-label="Analytics date range" value={period} onChange={(event) => setPeriod(event.target.value)}><option value="24h">24 hours</option><option value="7d">7 days</option><option value="30d">30 days</option><option value="90d">90 days</option></select><span className="panel-badge">{Number(summary.views).toLocaleString()} opens</span></div></div>
